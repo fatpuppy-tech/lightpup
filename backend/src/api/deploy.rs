@@ -3,8 +3,8 @@
 //! Cron jobs: run_cron_loop checks scheduled_jobs and triggers deploy on schedule.
 
 use crate::api::auth::CurrentUser;
-use crate::api::permissions::require_can_mutate_project;
 use crate::api::error::{error_response, ErrorResponse};
+use crate::api::permissions::require_can_mutate_project;
 use crate::api::types::{DeployRequest, ReleaseRequest};
 use crate::db::{Application, Deployment};
 use crate::docker;
@@ -58,14 +58,20 @@ pub(crate) async fn health_check(
         }
     };
     for attempt in 1..=3 {
-        log_with_timestamp(logs, &format!("Health check attempt {}: GET {}", attempt, url));
+        log_with_timestamp(
+            logs,
+            &format!("Health check attempt {}: GET {}", attempt, url),
+        );
         match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 log_with_timestamp(logs, "Health check passed.");
                 return true;
             }
             Ok(resp) => {
-                log_with_timestamp(logs, &format!("Health check returned status: {}", resp.status()));
+                log_with_timestamp(
+                    logs,
+                    &format!("Health check returned status: {}", resp.status()),
+                );
             }
             Err(e) => {
                 log_with_timestamp(logs, &format!("Health check error: {}", e));
@@ -104,7 +110,11 @@ pub async fn create_and_run_deployment(
         .update_deployment_status(
             &deploy_id,
             "running",
-            Some(&format!("[{}] Starting deployment of {}", timestamp(), version)),
+            Some(&format!(
+                "[{}] Starting deployment of {}",
+                timestamp(),
+                version
+            )),
         )
         .await
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -150,7 +160,13 @@ async fn deploy_application(
 ) -> Response {
     let project_id = match state.db.get_project_id_for_application(&id).await {
         Ok(Some(pid)) => pid,
-        Ok(None) => return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new("Application not found"))).into_response(),
+        Ok(None) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(ErrorResponse::new("Application not found")),
+            )
+                .into_response()
+        }
         Err(e) => return error_response(&e).into_response(),
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
@@ -170,7 +186,13 @@ async fn release_application(
 ) -> Response {
     let project_id = match state.db.get_project_id_for_application(&app_id).await {
         Ok(Some(pid)) => pid,
-        Ok(None) => return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new("Application not found"))).into_response(),
+        Ok(None) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(ErrorResponse::new("Application not found")),
+            )
+                .into_response()
+        }
         Err(e) => return error_response(&e).into_response(),
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
@@ -178,19 +200,42 @@ async fn release_application(
     }
     let app = match state.db.get_application(&app_id).await {
         Ok(a) => a,
-        Err(_) => return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new("Application not found"))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(ErrorResponse::new("Application not found")),
+            )
+                .into_response()
+        }
     };
     let deployment = match state.db.get_deployment(&payload.deployment_id).await {
         Ok(d) => d,
-        Err(_) => return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new("Deployment not found"))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(ErrorResponse::new("Deployment not found")),
+            )
+                .into_response()
+        }
     };
     if deployment.application_id != app_id {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(ErrorResponse::new("Deployment does not belong to this application"))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new(
+                "Deployment does not belong to this application",
+            )),
+        )
+            .into_response();
     }
     let server = if let Some(ref node_id) = app.node_id {
         state.db.get_node(node_id).await.ok()
     } else {
-        state.db.get_nodes().await.ok().and_then(|nodes| nodes.into_iter().find(|n| n.is_active))
+        state
+            .db
+            .get_nodes()
+            .await
+            .ok()
+            .and_then(|nodes| nodes.into_iter().find(|n| n.is_active))
     };
     if let Some(server) = server {
         let addr = server.address.trim();
@@ -234,7 +279,13 @@ async fn release_application(
         .as_ref()
         .expect("docker already checked above");
     let mut logs = String::new();
-    log_with_timestamp(&mut logs, &format!("Releasing version {} (image: {})", deployment.version, image_tag));
+    log_with_timestamp(
+        &mut logs,
+        &format!(
+            "Releasing version {} (image: {})",
+            deployment.version, image_tag
+        ),
+    );
     match run_local_blue_green(
         &state,
         docker,
@@ -286,7 +337,13 @@ async fn run_local_blue_green(
         format!("lightpup-{}-primary", app.id)
     };
 
-    log_with_timestamp(logs, &format!("Blue-green: deploying to {} slot on port {}", staging_slot, staging_port));
+    log_with_timestamp(
+        logs,
+        &format!(
+            "Blue-green: deploying to {} slot on port {}",
+            staging_slot, staging_port
+        ),
+    );
     let mut deploy_env = state.db.get_deploy_env(&app.id).await.unwrap_or_default();
 
     // Inject PORT env var so the app knows which port to listen on inside the container.
@@ -295,8 +352,17 @@ async fn run_local_blue_green(
         deploy_env.push(format!("PORT={}", container_port));
     }
 
-    log_with_timestamp(logs, &format!("Injecting {} env var(s) into container", deploy_env.len()));
-    log_with_timestamp(logs, &format!("Creating and starting container: {}", staging_container_name));
+    log_with_timestamp(
+        logs,
+        &format!("Injecting {} env var(s) into container", deploy_env.len()),
+    );
+    log_with_timestamp(
+        logs,
+        &format!(
+            "Creating and starting container: {}",
+            staging_container_name
+        ),
+    );
 
     if let Err(e) = docker
         .create_and_start_container_with_env(
@@ -311,7 +377,10 @@ async fn run_local_blue_green(
     {
         log_with_timestamp(logs, &format!("Error: {}", e));
         if let Some(id) = update_deployment_id {
-            let _ = state.db.update_deployment_status(id, "failed", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(id, "failed", Some(logs))
+                .await;
         }
         return Err(());
     }
@@ -322,7 +391,10 @@ async fn run_local_blue_green(
         if health_check(staging_port, health_path, timeout_secs, logs).await {
             log_with_timestamp(logs, "Health check passed");
         } else {
-            log_with_timestamp(logs, "Health check did not pass (container will keep running)");
+            log_with_timestamp(
+                logs,
+                "Health check did not pass (container will keep running)",
+            );
         }
     }
 
@@ -336,18 +408,27 @@ async fn run_local_blue_green(
         let _ = docker.stop_container(&staging_container_name).await;
         let _ = docker.remove_container(&staging_container_name).await;
         if let Some(id) = update_deployment_id {
-            let _ = state.db.update_deployment_status(id, "failed", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(id, "failed", Some(logs))
+                .await;
         }
         return Err(());
     }
 
-    log_with_timestamp(logs, &format!("Stopping previous container: {}", old_container_name));
+    log_with_timestamp(
+        logs,
+        &format!("Stopping previous container: {}", old_container_name),
+    );
     let _ = docker.stop_container(&old_container_name).await;
     let _ = docker.remove_container(&old_container_name).await;
     let _ = state.db.set_application_status(&app.id, "running").await;
     log_with_timestamp(logs, "Deployment completed successfully!");
     if let Some(id) = update_deployment_id {
-        let _ = state.db.update_deployment_status(id, "success", Some(logs)).await;
+        let _ = state
+            .db
+            .update_deployment_status(id, "success", Some(logs))
+            .await;
     }
     Ok(())
 }
@@ -360,13 +441,22 @@ async fn run_deployment_impl(
 ) {
     let start_time = Instant::now();
     let mut logs = String::new();
-    log_with_timestamp(&mut logs, &format!("Starting deployment of {}:{} (build_type={})", app.image, version, app.build_type));
+    log_with_timestamp(
+        &mut logs,
+        &format!(
+            "Starting deployment of {}:{} (build_type={})",
+            app.image, version, app.build_type
+        ),
+    );
 
     let built_image = if app.repo_url.is_some() {
         match build_image_from_repo(&state, &deploy_id, &app, &version, &mut logs, None).await {
             Some(tag) => tag,
             None => {
-                let _ = state.db.update_deployment_status(&deploy_id, "failed", Some(&logs)).await;
+                let _ = state
+                    .db
+                    .update_deployment_status(&deploy_id, "failed", Some(&logs))
+                    .await;
                 return;
             }
         }
@@ -414,9 +504,15 @@ async fn run_deployment_impl(
         )
         .await;
     } else {
-        log_with_timestamp(&mut logs, "Docker not available. Please ensure Docker is running.");
+        log_with_timestamp(
+            &mut logs,
+            "Docker not available. Please ensure Docker is running.",
+        );
         log_with_timestamp(&mut logs, "Deployment skipped.");
-        let _ = state.db.update_deployment_status(&deploy_id, "failed", Some(&logs)).await;
+        let _ = state
+            .db
+            .update_deployment_status(&deploy_id, "failed", Some(&logs))
+            .await;
     }
 }
 
@@ -435,15 +531,20 @@ pub(crate) async fn build_image_from_repo(
     use std::process::Command;
 
     let repo_url = app.repo_url.as_ref()?;
-    let branch = branch_override
-        .map(String::from)
-        .unwrap_or_else(|| app.repo_branch.clone().unwrap_or_else(|| "main".to_string()));
+    let branch = branch_override.map(String::from).unwrap_or_else(|| {
+        app.repo_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string())
+    });
     let dockerfile_path = app
         .dockerfile_path
         .clone()
         .unwrap_or_else(|| "Dockerfile".to_string());
 
-    log_with_timestamp(logs, &format!("Repository configured: {} (branch: {})", repo_url, branch));
+    log_with_timestamp(
+        logs,
+        &format!("Repository configured: {} (branch: {})", repo_url, branch),
+    );
 
     let base_dir = std::env::temp_dir().join("lightpup-builds");
     let build_dir: PathBuf = base_dir.join(&app.id).join(build_id);
@@ -476,11 +577,21 @@ pub(crate) async fn build_image_from_repo(
     }
 
     let safe_url = if clone_url.contains('@') {
-        clone_url.split('@').last().map(|h| format!("https://{}", h)).unwrap_or_else(|| repo_url.clone())
+        clone_url
+            .split('@')
+            .last()
+            .map(|h| format!("https://{}", h))
+            .unwrap_or_else(|| repo_url.clone())
     } else {
         clone_url.clone()
     };
-    log_with_timestamp(logs, &format!("Cloning repo {} (branch {}) into {:?}", safe_url, branch, build_dir));
+    log_with_timestamp(
+        logs,
+        &format!(
+            "Cloning repo {} (branch {}) into {:?}",
+            safe_url, branch, build_dir
+        ),
+    );
 
     let git_status = Command::new("git")
         .arg("clone")
@@ -494,9 +605,14 @@ pub(crate) async fn build_image_from_repo(
         .status();
 
     match git_status {
-        Ok(status) if status.success() => log_with_timestamp(logs, "Git clone completed successfully"),
+        Ok(status) if status.success() => {
+            log_with_timestamp(logs, "Git clone completed successfully")
+        }
         Ok(status) => {
-            log_with_timestamp(logs, &format!("Git clone failed with status: {:?}", status.code()));
+            log_with_timestamp(
+                logs,
+                &format!("Git clone failed with status: {:?}", status.code()),
+            );
             log_with_timestamp(logs, "Build failed!");
             return None;
         }
@@ -518,7 +634,13 @@ pub(crate) async fn build_image_from_repo(
     if use_railpack {
         log_with_timestamp(logs, &format!("Building image {} with railpack", image_tag));
     } else {
-        log_with_timestamp(logs, &format!("Building Docker image {} using Dockerfile at {}", image_tag, dockerfile_path));
+        log_with_timestamp(
+            logs,
+            &format!(
+                "Building Docker image {} using Dockerfile at {}",
+                image_tag, dockerfile_path
+            ),
+        );
     }
 
     if use_railpack {
@@ -548,7 +670,10 @@ async fn railpack_build(
 
     if !has_railpack {
         log_with_timestamp(logs, "Error: railpack is not installed.");
-        log_with_timestamp(logs, "Railpack is required to build from source without a Dockerfile.");
+        log_with_timestamp(
+            logs,
+            "Railpack is required to build from source without a Dockerfile.",
+        );
         log_with_timestamp(logs, "Install it with: curl -fsSL https://raw.githubusercontent.com/railwayapp/railpack/main/install.sh | bash");
         log_with_timestamp(logs, "Then start a BuildKit container: docker run --privileged -d --name buildkit moby/buildkit");
         log_with_timestamp(logs, "Build failed!");
@@ -557,16 +682,31 @@ async fn railpack_build(
 
     // 2. Ensure BuildKit container is running (auto-start if needed)
     let buildkit_running = Command::new("docker")
-        .args(["inspect", "--type=container", "-f", "{{.State.Running}}", "buildkit"])
+        .args([
+            "inspect",
+            "--type=container",
+            "-f",
+            "{{.State.Running}}",
+            "buildkit",
+        ])
         .output()
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
         .unwrap_or(false);
 
     if !buildkit_running {
         log_with_timestamp(logs, "BuildKit container not running, starting...");
-        let _ = Command::new("docker").args(["rm", "-f", "buildkit"]).output();
+        let _ = Command::new("docker")
+            .args(["rm", "-f", "buildkit"])
+            .output();
         let start = Command::new("docker")
-            .args(["run", "--privileged", "-d", "--name", "buildkit", "moby/buildkit"])
+            .args([
+                "run",
+                "--privileged",
+                "-d",
+                "--name",
+                "buildkit",
+                "moby/buildkit",
+            ])
             .output();
         match start {
             Ok(o) if o.status.success() => {
@@ -638,7 +778,10 @@ async fn railpack_build(
         logs.push('\n');
 
         if last_flush.elapsed() >= flush_interval {
-            let _ = state.db.update_deployment_status(deploy_id, "running", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(deploy_id, "running", Some(logs))
+                .await;
             last_flush = std::time::Instant::now();
         }
     }
@@ -649,7 +792,10 @@ async fn railpack_build(
             Some(image_tag.to_string())
         }
         Ok(status) => {
-            log_with_timestamp(logs, &format!("railpack build failed with code {:?}", status.code()));
+            log_with_timestamp(
+                logs,
+                &format!("railpack build failed with code {:?}", status.code()),
+            );
             log_with_timestamp(logs, "Build failed!");
             None
         }
@@ -726,20 +872,35 @@ async fn run_remote_deploy(
         host.to_string()
     };
 
-    log_with_timestamp(logs, &format!("Using remote server {} via ssh {}", server.name, ssh_target));
-
-    let container_name = format!(
-        "lightpup-{}",
-        app.name.replace(' ', "-").to_lowercase()
+    log_with_timestamp(
+        logs,
+        &format!("Using remote server {} via ssh {}", server.name, ssh_target),
     );
+
+    let container_name = format!("lightpup-{}", app.name.replace(' ', "-").to_lowercase());
     let host_port = app.port;
     let container_port = 80;
     let deploy_env = state.db.get_deploy_env(&app.id).await.unwrap_or_default();
     if !deploy_env.is_empty() {
-        log_with_timestamp(logs, &format!("Injecting {} env var(s) into remote container", deploy_env.len()));
+        log_with_timestamp(
+            logs,
+            &format!(
+                "Injecting {} env var(s) into remote container",
+                deploy_env.len()
+            ),
+        );
     }
-    log_with_timestamp(logs, &format!("Host port: {} -> Container port: {}", host_port, container_port));
-    log_with_timestamp(logs, &format!("Pulling and starting container with image: {}", built_image));
+    log_with_timestamp(
+        logs,
+        &format!(
+            "Host port: {} -> Container port: {}",
+            host_port, container_port
+        ),
+    );
+    log_with_timestamp(
+        logs,
+        &format!("Pulling and starting container with image: {}", built_image),
+    );
     let env_args: String = deploy_env
         .iter()
         .map(|s| {
@@ -770,22 +931,40 @@ async fn run_remote_deploy(
         Ok(Ok(status)) if status.success() => {
             log_with_timestamp(logs, "Remote Docker command completed successfully");
             log_with_timestamp(logs, "Deployment completed successfully on remote server!");
-            let _ = state.db.update_deployment_status(deploy_id, "success", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(deploy_id, "success", Some(logs))
+                .await;
         }
         Ok(Ok(status)) => {
-            log_with_timestamp(logs, &format!("Remote Docker command failed with status {:?}", status.code()));
+            log_with_timestamp(
+                logs,
+                &format!(
+                    "Remote Docker command failed with status {:?}",
+                    status.code()
+                ),
+            );
             log_with_timestamp(logs, "Deployment failed!");
-            let _ = state.db.update_deployment_status(deploy_id, "failed", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(deploy_id, "failed", Some(logs))
+                .await;
         }
         Ok(Err(e)) => {
             log_with_timestamp(logs, &format!("ssh error: {}", e));
             log_with_timestamp(logs, "Deployment failed!");
-            let _ = state.db.update_deployment_status(deploy_id, "failed", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(deploy_id, "failed", Some(logs))
+                .await;
         }
         Err(join_err) => {
             log_with_timestamp(logs, &format!("ssh join error: {}", join_err));
             log_with_timestamp(logs, "Deployment failed!");
-            let _ = state.db.update_deployment_status(deploy_id, "failed", Some(logs)).await;
+            let _ = state
+                .db
+                .update_deployment_status(deploy_id, "failed", Some(logs))
+                .await;
         }
     }
 }
@@ -847,7 +1026,11 @@ pub async fn run_cron_loop(state: AppState) {
                 let app_id = job.application_id.clone();
                 let version = format!("scheduled-{}", now.format("%Y%m%d-%H%M%S"));
                 tokio::spawn(async move {
-                    tracing::info!("Cron: triggering deploy for job {} (app {})", job_id, app_id);
+                    tracing::info!(
+                        "Cron: triggering deploy for job {} (app {})",
+                        job_id,
+                        app_id
+                    );
                     match create_and_run_deployment(state_deploy, app_id, version).await {
                         Ok(_) => {
                             let _ = state_update
@@ -856,7 +1039,12 @@ pub async fn run_cron_loop(state: AppState) {
                                 .await;
                         }
                         Err((code, msg)) => {
-                            tracing::warn!("Cron: deploy failed for job {}: {} {}", job_id, code, msg);
+                            tracing::warn!(
+                                "Cron: deploy failed for job {}: {} {}",
+                                job_id,
+                                code,
+                                msg
+                            );
                         }
                     }
                 });

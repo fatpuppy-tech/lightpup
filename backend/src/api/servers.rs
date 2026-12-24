@@ -1,27 +1,26 @@
 //! Servers (nodes) CRUD.
 
 use crate::api::auth::CurrentUser;
-use crate::api::permissions::{require_can_manage_servers, require_can_use_terminal};
 use crate::api::error::{self, error_response, validate_name};
+use crate::api::permissions::{require_can_manage_servers, require_can_use_terminal};
 use crate::api::types::{
-    CreateServerRequest, RunServerCommandRequest, RunServerCommandResponse,
-    UpdateServerRequest,
+    CreateServerRequest, RunServerCommandRequest, RunServerCommandResponse, UpdateServerRequest,
 };
-use crate::AppState;
 use crate::db::Node;
-use std::os::unix::fs::PermissionsExt;
+use crate::AppState;
+use axum::extract::ws::Message;
 use axum::{
     extract::{Path, State, WebSocketUpgrade},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
 };
-use axum::extract::ws::Message;
+use pty_process::Size;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command as StdCommand, Stdio};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use uuid::Uuid;
-use pty_process::Size;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -56,20 +55,26 @@ async fn create_server(
         return error::bad_request("Address is required", None::<&str>).into_response();
     }
     if payload.address.len() > 512 {
-        return error::bad_request("Address is too long", Some("Address must be at most 512 characters")).into_response();
+        return error::bad_request(
+            "Address is too long",
+            Some("Address must be at most 512 characters"),
+        )
+        .into_response();
     }
     let id = Uuid::new_v4().to_string();
     let is_active = payload.is_active.unwrap_or(true);
-    if let Err(e) = state.db.create_node(
-        &id,
-        payload.name.trim(),
-        payload.address.trim(),
-        payload.ssh_user.as_deref(),
-        payload.ssh_key_path.as_deref(),
-        payload.ssh_key_content.as_deref(),
-        is_active,
-    )
-    .await
+    if let Err(e) = state
+        .db
+        .create_node(
+            &id,
+            payload.name.trim(),
+            payload.address.trim(),
+            payload.ssh_user.as_deref(),
+            payload.ssh_key_path.as_deref(),
+            payload.ssh_key_content.as_deref(),
+            is_active,
+        )
+        .await
     {
         return error_response(&e).into_response();
     }
@@ -79,10 +84,7 @@ async fn create_server(
     }
 }
 
-async fn get_server(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+async fn get_server(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_node(&id).await {
         Ok(node) => Json(node).into_response(),
         Err(e) => error_response(&e).into_response(),
@@ -103,22 +105,48 @@ async fn update_server(
             return error::bad_request("Invalid server name", Some(msg)).into_response();
         }
     }
-    if payload.address.as_ref().map(|s| s.trim().is_empty()).unwrap_or(false) {
+    if payload
+        .address
+        .as_ref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(false)
+    {
         return error::bad_request("Address cannot be empty", None::<&str>).into_response();
     }
-    if payload.address.as_ref().map(|s| s.len() > 512).unwrap_or(false) {
-        return error::bad_request("Address is too long", Some("Address must be at most 512 characters")).into_response();
+    if payload
+        .address
+        .as_ref()
+        .map(|s| s.len() > 512)
+        .unwrap_or(false)
+    {
+        return error::bad_request(
+            "Address is too long",
+            Some("Address must be at most 512 characters"),
+        )
+        .into_response();
     }
-    if let Err(e) = state.db.update_node(
-        &id,
-        payload.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-        payload.address.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-        payload.ssh_user.as_deref(),
-        payload.ssh_key_path.as_deref(),
-        payload.ssh_key_content.as_deref(),
-        payload.is_active,
-    )
-    .await
+    if let Err(e) = state
+        .db
+        .update_node(
+            &id,
+            payload
+                .name
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .as_deref(),
+            payload
+                .address
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .as_deref(),
+            payload.ssh_user.as_deref(),
+            payload.ssh_key_path.as_deref(),
+            payload.ssh_key_content.as_deref(),
+            payload.is_active,
+        )
+        .await
     {
         return error_response(&e).into_response();
     }
@@ -266,7 +294,10 @@ fn run_command_on_node(
             (cmd.to_string(), None)
         };
 
-        let (key_path, temp_key_path) = match (node.ssh_key_path.as_deref(), node.ssh_key_content.as_deref()) {
+        let (key_path, temp_key_path) = match (
+            node.ssh_key_path.as_deref(),
+            node.ssh_key_content.as_deref(),
+        ) {
             (Some(p), _) if !p.is_empty() => (Some(p.to_string()), None),
             (_, Some(c)) if !c.is_empty() => {
                 let mut path = std::env::temp_dir();
@@ -317,8 +348,7 @@ fn run_command_on_node(
         if let Some(ref p) = temp_key_path {
             let _ = std::fs::remove_file(p);
         }
-        let output = output
-            .map_err(|e| crate::Error::Internal(format!("SSH failed: {}", e)))?;
+        let output = output.map_err(|e| crate::Error::Internal(format!("SSH failed: {}", e)))?;
         let out = String::from_utf8_lossy(&output.stdout).to_string();
         let err = String::from_utf8_lossy(&output.stderr).to_string();
         let combined = if err.is_empty() {

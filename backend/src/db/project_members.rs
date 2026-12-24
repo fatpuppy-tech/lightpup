@@ -18,7 +18,11 @@ impl Database {
     }
 
     /// Role for user on project, if they have a project_members row.
-    pub async fn get_project_member_role(&self, user_id: &str, project_id: &str) -> AppResult<Option<String>> {
+    pub async fn get_project_member_role(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> AppResult<Option<String>> {
         let row = sqlx::query_scalar::<_, String>(
             "SELECT role FROM project_members WHERE user_id = ?1 AND project_id = ?2",
         )

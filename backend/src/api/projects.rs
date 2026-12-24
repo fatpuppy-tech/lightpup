@@ -1,8 +1,14 @@
 //! Projects and environments API. Permission: list/get filtered by project_members when set; mutations require member or project role.
 use crate::api::auth::CurrentUser;
 use crate::api::error::{self, error_response, validate_name};
-use crate::api::permissions::{require_admin, require_can_mutate_project, require_can_view_project, require_member, visible_project_ids};
-use crate::api::types::{AddProjectMemberRequest, CreateEnvironmentRequest, CreateProjectRequest, EnvVarResponse, SetEnvVarRequest};
+use crate::api::permissions::{
+    require_admin, require_can_mutate_project, require_can_view_project, require_member,
+    visible_project_ids,
+};
+use crate::api::types::{
+    AddProjectMemberRequest, CreateEnvironmentRequest, CreateProjectRequest, EnvVarResponse,
+    SetEnvVarRequest,
+};
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -24,22 +30,28 @@ pub fn routes() -> Router<AppState> {
             "/api/projects/:id/members",
             get(list_project_members).post(add_project_member),
         )
-        .route("/api/projects/:id/members/:user_id", delete(remove_project_member))
-        .route("/api/projects/:id/env", get(list_project_env).post(set_project_env))
+        .route(
+            "/api/projects/:id/members/:user_id",
+            delete(remove_project_member),
+        )
+        .route(
+            "/api/projects/:id/env",
+            get(list_project_env).post(set_project_env),
+        )
         .route("/api/projects/:id/env/:key", delete(delete_project_env))
 }
 
-async fn list_projects(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-) -> Response {
+async fn list_projects(State(state): State<AppState>, current_user: CurrentUser) -> Response {
     let projects = match state.db.get_projects().await {
         Ok(p) => p,
         Err(e) => return error_response(&e).into_response(),
     };
     let visible = match visible_project_ids(&state, &current_user.id, &current_user.role).await {
         None => projects,
-        Some(ids) => projects.into_iter().filter(|p| ids.contains(&p.id)).collect(),
+        Some(ids) => projects
+            .into_iter()
+            .filter(|p| ids.contains(&p.id))
+            .collect(),
     };
     Json(visible).into_response()
 }
@@ -56,7 +68,11 @@ async fn create_project(
         return error::bad_request("Invalid project name", Some(msg)).into_response();
     }
     let id = Uuid::new_v4().to_string();
-    match state.db.create_project(&id, payload.name.trim(), payload.description.as_deref()).await {
+    match state
+        .db
+        .create_project(&id, payload.name.trim(), payload.description.as_deref())
+        .await
+    {
         Ok(_) => match state.db.get_project(&id).await {
             Ok(project) => Json(project).into_response(),
             Err(e) => error_response(&e).into_response(),
@@ -120,7 +136,11 @@ async fn create_environment(
         return error::bad_request("Invalid environment name", Some(msg)).into_response();
     }
     let id = Uuid::new_v4().to_string();
-    match state.db.create_environment(&id, &project_id, payload.name.trim(), payload.is_production).await {
+    match state
+        .db
+        .create_environment(&id, &project_id, payload.name.trim(), payload.is_production)
+        .await
+    {
         Ok(_) => match state.db.get_environment(&id).await {
             Ok(env) => Json(env).into_response(),
             Err(e) => error_response(&e).into_response(),
@@ -183,7 +203,14 @@ async fn add_project_member(
         )
             .into_response();
     }
-    if state.db.get_user_by_id(&payload.user_id).await.ok().flatten().is_none() {
+    if state
+        .db
+        .get_user_by_id(&payload.user_id)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return (
             axum::http::StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "User not found" })),
@@ -197,10 +224,17 @@ async fn add_project_member(
         .filter(|s| !s.is_empty())
         .unwrap_or("member");
     if !["member", "viewer", "admin"].contains(&role) {
-        return error::bad_request("Invalid role", Some("Role must be member, viewer, or admin"))
-            .into_response();
+        return error::bad_request(
+            "Invalid role",
+            Some("Role must be member, viewer, or admin"),
+        )
+        .into_response();
     }
-    if let Err(e) = state.db.add_project_member(&payload.user_id, &project_id, role).await {
+    if let Err(e) = state
+        .db
+        .add_project_member(&payload.user_id, &project_id, role)
+        .await
+    {
         return error_response(&e).into_response();
     }
     let username = state
@@ -271,7 +305,11 @@ async fn set_project_env(
     if key.is_empty() {
         return error::bad_request("Invalid key", Some("Key cannot be empty")).into_response();
     }
-    match state.db.set_project_env(&project_id, key, payload.value.as_str()).await {
+    match state
+        .db
+        .set_project_env(&project_id, key, payload.value.as_str())
+        .await
+    {
         Ok(_) => (
             axum::http::StatusCode::CREATED,
             Json(EnvVarResponse {

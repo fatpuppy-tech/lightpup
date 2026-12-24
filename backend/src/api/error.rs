@@ -1,9 +1,6 @@
 //! Standard API error envelope and validation helpers.
 
-use axum::{
-    http::StatusCode,
-    Json,
-};
+use axum::{http::StatusCode, Json};
 use serde::Serialize;
 
 use crate::Error;
@@ -38,15 +35,19 @@ pub fn error_response(e: &Error) -> (StatusCode, Json<ErrorResponse>) {
         Error::NotFound(_) => (StatusCode::NOT_FOUND, e.to_string()),
         Error::InvalidInput(_) => (StatusCode::BAD_REQUEST, e.to_string()),
         Error::AlreadyExists(_) => (StatusCode::CONFLICT, e.to_string()),
-        Error::Database(_) | Error::Docker(_) | Error::Io(_) | Error::Internal(_) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "An internal error occurred".to_string())
-        }
+        Error::Database(_) | Error::Docker(_) | Error::Io(_) | Error::Internal(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "An internal error occurred".to_string(),
+        ),
     };
     (status, Json(ErrorResponse::new(error_msg)))
 }
 
 /// Return 400 Bad Request with optional details.
-pub fn bad_request(error: impl Into<String>, details: Option<impl Into<String>>) -> (StatusCode, Json<ErrorResponse>) {
+pub fn bad_request(
+    error: impl Into<String>,
+    details: Option<impl Into<String>>,
+) -> (StatusCode, Json<ErrorResponse>) {
     let err = error.into();
     let resp = match details {
         Some(d) => ErrorResponse::with_details(err, d),
@@ -62,7 +63,10 @@ pub fn not_found(message: impl Into<String>) -> (StatusCode, Json<ErrorResponse>
 
 /// Return 500 Internal Server Error (for non-AppError cases).
 pub fn internal_error(message: impl Into<String>) -> (StatusCode, Json<ErrorResponse>) {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse::new(message)))
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse::new(message)),
+    )
 }
 
 // --- Validation helpers ---
@@ -92,10 +96,16 @@ pub fn validate_domain_optional(domain: Option<&str>) -> Result<(), String> {
         return Ok(());
     }
     if d.len() > DOMAIN_MAX_LEN {
-        return Err(format!("Domain must be at most {} characters", DOMAIN_MAX_LEN));
+        return Err(format!(
+            "Domain must be at most {} characters",
+            DOMAIN_MAX_LEN
+        ));
     }
     // Basic hostname: allow letters, digits, hyphen, dot
-    if !d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+    if !d
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
         return Err("Domain contains invalid characters".to_string());
     }
     Ok(())
@@ -106,6 +116,9 @@ pub fn validate_port(port: u16) -> Result<(), String> {
     if (PORT_MIN..=PORT_MAX).contains(&port) {
         Ok(())
     } else {
-        Err(format!("Port must be between {} and {}", PORT_MIN, PORT_MAX))
+        Err(format!(
+            "Port must be between {} and {}",
+            PORT_MIN, PORT_MAX
+        ))
     }
 }

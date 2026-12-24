@@ -3,9 +3,10 @@
 
 use crate::db::User;
 use crate::AppState;
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
 use argon2::Argon2;
-use std::pin::Pin;
 use axum::{
     extract::{FromRequestParts, Query, State},
     http::{request::Parts, Request, StatusCode},
@@ -15,8 +16,9 @@ use axum::{
     Json, Router,
 };
 use axum_extra::extract::CookieJar;
-use cookie::{Cookie, SameSite, time::Duration};
+use cookie::{time::Duration, Cookie, SameSite};
 use serde::Deserialize;
+use std::pin::Pin;
 use totp_rs::{Algorithm, Secret, TOTP};
 use uuid::Uuid;
 
@@ -37,7 +39,9 @@ where
     fn from_request_parts<'life0, 'life1, 'async_trait>(
         parts: &'life0 mut Parts,
         _state: &'life1 S,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<Self, Self::Rejection>> + Send + 'async_trait>>
+    ) -> Pin<
+        Box<dyn std::future::Future<Output = Result<Self, Self::Rejection>> + Send + 'async_trait>,
+    >
     where
         Self: 'async_trait,
         'life0: 'async_trait,
@@ -103,19 +107,31 @@ pub async fn require_auth_middleware(
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
         None => {
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response();
         }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
         _ => {
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response();
         }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
         _ => {
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response();
         }
     };
     let current_user = CurrentUser {
@@ -172,8 +188,7 @@ async fn github_oauth_start(jar: CookieJar) -> Response {
     let (client_id, _, base_url) = match github_oauth_config() {
         Some(t) => t,
         None => {
-            return Redirect::temporary("/#/settings?github=error&message=config")
-                .into_response();
+            return Redirect::temporary("/#/settings?github=error&message=config").into_response();
         }
     };
     let state_param = Uuid::new_v4().to_string();
@@ -237,22 +252,31 @@ async fn github_oauth_callback(
     let code = match &query.code {
         Some(c) => c.clone(),
         None => {
-            return Redirect::temporary(&format!("{}?github=error&message=missing_code", ui_redirect))
-                .into_response();
+            return Redirect::temporary(&format!(
+                "{}?github=error&message=missing_code",
+                ui_redirect
+            ))
+            .into_response();
         }
     };
     let state_param = match &query.state {
         Some(s) => s.clone(),
         None => {
-            return Redirect::temporary(&format!("{}?github=error&message=missing_state", ui_redirect))
-                .into_response();
+            return Redirect::temporary(&format!(
+                "{}?github=error&message=missing_state",
+                ui_redirect
+            ))
+            .into_response();
         }
     };
 
     let cookie_state = jar.get("github_oauth_state").map(|c| c.value().to_string());
     if cookie_state.as_deref() != Some(state_param.as_str()) {
-        return Redirect::temporary(&format!("{}?github=error&message=invalid_state", ui_redirect))
-            .into_response();
+        return Redirect::temporary(&format!(
+            "{}?github=error&message=invalid_state",
+            ui_redirect
+        ))
+        .into_response();
     }
 
     let body = serde_json::json!({
@@ -291,7 +315,11 @@ async fn github_oauth_callback(
         }
     };
 
-    if let Err(e) = state.db.set_setting("github_token", &token_resp.access_token).await {
+    if let Err(e) = state
+        .db
+        .set_setting("github_token", &token_resp.access_token)
+        .await
+    {
         tracing::warn!("Failed to store GitHub token: {}", e);
         return Redirect::temporary(&format!(
             "{}?github=error&message=store_failed",
@@ -377,7 +405,9 @@ struct AuthSetupBody {
 async fn auth_setup(State(state): State<AppState>, Json(body): Json<AuthSetupBody>) -> Response {
     let count = match state.db.count_users().await {
         Ok(n) => n,
-        Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+        }
     };
     if count > 0 {
         return (
@@ -388,20 +418,36 @@ async fn auth_setup(State(state): State<AppState>, Json(body): Json<AuthSetupBod
     }
     let username = body.username.trim();
     if username.is_empty() || username.len() > 64 {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid username" }))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid username" })),
+        )
+            .into_response();
     }
     if body.password.len() < 8 {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Password must be at least 8 characters" }))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Password must be at least 8 characters" })),
+        )
+            .into_response();
     }
     let password_hash = match hash_password(&body.password) {
         Ok(h) => h,
         Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
     let id = Uuid::new_v4().to_string();
-    if let Err(e) = state.db.create_user(&id, username, &password_hash, "admin").await {
+    if let Err(e) = state
+        .db
+        .create_user(&id, username, &password_hash, "admin")
+        .await
+    {
         return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
-    (axum::http::StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
+    (
+        axum::http::StatusCode::CREATED,
+        Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -417,16 +463,37 @@ async fn auth_login(
 ) -> Response {
     let user = match state.db.get_user_by_username(body.username.trim()).await {
         Ok(Some(u)) => u,
-        Ok(None) => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid username or password" }))).into_response(),
-        Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(None) => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Invalid username or password" })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+        }
     };
     if !verify_password(&body.password, &user.password_hash).unwrap_or(false) {
-        return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid username or password" }))).into_response();
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid username or password" })),
+        )
+            .into_response();
     }
     if let Some(ref _secret_b32) = user.totp_secret {
         let pending_token = Uuid::new_v4().to_string();
-        if state.db.create_pending_2fa(&pending_token, &user.id).await.is_err() {
-            return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Server error" }))).into_response();
+        if state
+            .db
+            .create_pending_2fa(&pending_token, &user.id)
+            .await
+            .is_err()
+        {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Server error" })),
+            )
+                .into_response();
         }
         let cookie = Cookie::build((PENDING_2FA_COOKIE, pending_token))
             .path("/")
@@ -436,7 +503,10 @@ async fn auth_login(
             .build();
         return (
             jar.add(cookie),
-            (axum::http::StatusCode::OK, Json(serde_json::json!({ "needs_2fa": true }))),
+            (
+                axum::http::StatusCode::OK,
+                Json(serde_json::json!({ "needs_2fa": true })),
+            ),
         )
             .into_response();
     }
@@ -446,8 +516,17 @@ async fn auth_login(
 async fn create_session_and_response(state: &AppState, user: &User, jar: CookieJar) -> Response {
     let session_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().to_string();
-    if state.db.create_session(&session_id, &user.id, &token).await.is_err() {
-        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Server error" }))).into_response();
+    if state
+        .db
+        .create_session(&session_id, &user.id, &token)
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Server error" })),
+        )
+            .into_response();
     }
     let cookie = Cookie::build((SESSION_COOKIE, token.clone()))
         .path("/")
@@ -457,7 +536,10 @@ async fn create_session_and_response(state: &AppState, user: &User, jar: CookieJ
         .build();
     (
         jar.add(cookie),
-        (axum::http::StatusCode::OK, Json(serde_json::json!({ "ok": true, "username": user.username }))),
+        (
+            axum::http::StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "username": user.username })),
+        ),
     )
         .into_response()
 }
@@ -474,26 +556,57 @@ async fn auth_2fa_verify(
 ) -> Response {
     let pending_token = match jar.get(PENDING_2FA_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Session expired. Please log in again." }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Session expired. Please log in again." })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_pending_2fa_user_id(&pending_token).await {
         Ok(Some(id)) => id,
         _ => {
             let jar = cookie_jar_remove(jar, PENDING_2FA_COOKIE);
-            return (jar, (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Session expired. Please log in again." })))).into_response();
+            return (
+                jar,
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "Session expired. Please log in again." })),
+                ),
+            )
+                .into_response();
         }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid session" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Invalid session" })),
+            )
+                .into_response()
+        }
     };
     let secret_b32 = match &user.totp_secret {
         Some(s) => s,
-        None => return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "2FA not enabled" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "2FA not enabled" })),
+            )
+                .into_response()
+        }
     };
     let secret_bytes = match Secret::Encoded(secret_b32.clone()).to_bytes() {
         Ok(b) => b,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Invalid 2FA secret" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Invalid 2FA secret" })),
+            )
+                .into_response()
+        }
     };
     let totp = match TOTP::new(
         Algorithm::SHA1,
@@ -505,11 +618,21 @@ async fn auth_2fa_verify(
         user.username.clone(),
     ) {
         Ok(t) => t,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Invalid 2FA config" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Invalid 2FA config" })),
+            )
+                .into_response()
+        }
     };
     let code = body.code.replace(' ', "").trim().to_string();
     if !totp.check_current(&code).unwrap_or(false) {
-        return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid code" }))).into_response();
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid code" })),
+        )
+            .into_response();
     }
     let _ = state.db.delete_pending_2fa(&pending_token).await;
     let jar = cookie_jar_remove(jar, PENDING_2FA_COOKIE);
@@ -522,23 +645,52 @@ async fn auth_logout(State(state): State<AppState>, jar: CookieJar) -> Response 
         let _ = state.db.delete_session_by_token(token).await;
     }
     let jar = cookie_jar_remove(jar, SESSION_COOKIE);
-    (jar, (axum::http::StatusCode::OK, Json(serde_json::json!({ "ok": true })))).into_response()
+    (
+        jar,
+        (
+            axum::http::StatusCode::OK,
+            Json(serde_json::json!({ "ok": true })),
+        ),
+    )
+        .into_response()
 }
 
 async fn auth_me(State(state): State<AppState>, jar: CookieJar) -> Response {
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
-    let permissions = state.db.get_user_permissions(&user.id).await.unwrap_or_default();
+    let permissions = state
+        .db
+        .get_user_permissions(&user.id)
+        .await
+        .unwrap_or_default();
     Json(serde_json::json!({
         "username": user.username,
         "id": user.id,
@@ -551,15 +703,33 @@ async fn auth_me(State(state): State<AppState>, jar: CookieJar) -> Response {
 async fn auth_2fa_status(State(state): State<AppState>, jar: CookieJar) -> Response {
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     Json(serde_json::json!({ "enabled": user.totp_secret.is_some() })).into_response()
 }
@@ -567,23 +737,51 @@ async fn auth_2fa_status(State(state): State<AppState>, jar: CookieJar) -> Respo
 async fn auth_2fa_setup(State(state): State<AppState>, jar: CookieJar) -> Response {
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     if user.totp_secret.is_some() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "2FA already enabled" }))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "2FA already enabled" })),
+        )
+            .into_response();
     }
     let secret = Secret::generate_secret();
     let secret_bytes = match secret.to_bytes() {
         Ok(b) => b,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to generate 2FA" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to generate 2FA" })),
+            )
+                .into_response()
+        }
     };
     let totp = match TOTP::new(
         Algorithm::SHA1,
@@ -595,19 +793,34 @@ async fn auth_2fa_setup(State(state): State<AppState>, jar: CookieJar) -> Respon
         user.username.clone(),
     ) {
         Ok(t) => t,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to generate 2FA" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to generate 2FA" })),
+            )
+                .into_response()
+        }
     };
     let secret_b32 = totp.get_secret_base32();
     let qr_uri = totp.get_url();
     let pending_key = format!("pending_totp_secret:{}", user.id);
-    if state.db.set_setting(&pending_key, &secret_b32).await.is_err() {
-        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to save pending secret" }))).into_response();
+    if state
+        .db
+        .set_setting(&pending_key, &secret_b32)
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to save pending secret" })),
+        )
+            .into_response();
     }
     Json(serde_json::json!({
         "secret_base32": secret_b32,
         "qr_uri": qr_uri
     }))
-        .into_response()
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -622,18 +835,40 @@ async fn auth_2fa_confirm(
 ) -> Response {
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     if user.totp_secret.is_some() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "2FA already enabled" }))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "2FA already enabled" })),
+        )
+            .into_response();
     }
     let pending_key = format!("pending_totp_secret:{}", user.id);
     let secret_b32 = match state.db.get_setting(&pending_key).await {
@@ -642,7 +877,13 @@ async fn auth_2fa_confirm(
     };
     let secret_bytes = match Secret::Encoded(secret_b32.clone()).to_bytes() {
         Ok(b) => b,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Invalid secret" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Invalid secret" })),
+            )
+                .into_response()
+        }
     };
     let totp = match TOTP::new(
         Algorithm::SHA1,
@@ -654,14 +895,33 @@ async fn auth_2fa_confirm(
         user.username.clone(),
     ) {
         Ok(t) => t,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Invalid 2FA config" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Invalid 2FA config" })),
+            )
+                .into_response()
+        }
     };
     let code = body.code.replace(' ', "").trim().to_string();
     if !totp.check_current(&code).unwrap_or(false) {
-        return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid code" }))).into_response();
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid code" })),
+        )
+            .into_response();
     }
-    if state.db.set_user_totp(&user.id, Some(&secret_b32)).await.is_err() {
-        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to save 2FA" }))).into_response();
+    if state
+        .db
+        .set_user_totp(&user.id, Some(&secret_b32))
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to save 2FA" })),
+        )
+            .into_response();
     }
     let _ = state.db.delete_setting(&pending_key).await;
     Json(serde_json::json!({ "ok": true })).into_response()
@@ -680,28 +940,69 @@ async fn auth_change_password(
 ) -> Response {
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
         Some(t) => t,
-        None => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        None => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user_id = match state.db.get_session_user_id(&token).await {
         Ok(Some(id)) => id,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        _ => return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Not authenticated" }))).into_response(),
+        _ => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Not authenticated" })),
+            )
+                .into_response()
+        }
     };
     if !verify_password(&body.current_password, &user.password_hash).unwrap_or(false) {
-        return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Current password is incorrect" }))).into_response();
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Current password is incorrect" })),
+        )
+            .into_response();
     }
     if body.new_password.len() < 8 {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "New password must be at least 8 characters" }))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "New password must be at least 8 characters" })),
+        )
+            .into_response();
     }
     let password_hash = match hash_password(&body.new_password) {
         Ok(h) => h,
-        Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
     };
-    if state.db.set_user_password(&user.id, &password_hash).await.is_err() {
-        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to update password" }))).into_response();
+    if state
+        .db
+        .set_user_password(&user.id, &password_hash)
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to update password" })),
+        )
+            .into_response();
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }

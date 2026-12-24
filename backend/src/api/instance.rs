@@ -45,14 +45,25 @@ async fn instance_info(State(state): State<AppState>) -> Response {
 }
 
 async fn onboarding_status(State(state): State<AppState>) -> Response {
-    let server_count = state.db.get_nodes().await.map(|n| n.len() as i64).unwrap_or(0);
-    let project_count = state.db.get_projects().await.map(|p| p.len() as i64).unwrap_or(0);
-    
+    let server_count = state
+        .db
+        .get_nodes()
+        .await
+        .map(|n| n.len() as i64)
+        .unwrap_or(0);
+    let project_count = state
+        .db
+        .get_projects()
+        .await
+        .map(|p| p.len() as i64)
+        .unwrap_or(0);
+
     let needs_onboarding = server_count == 0 && project_count == 0;
-    
+
     Json(OnboardingStatus {
         needs_onboarding,
         server_count,
         project_count,
-    }).into_response()
+    })
+    .into_response()
 }

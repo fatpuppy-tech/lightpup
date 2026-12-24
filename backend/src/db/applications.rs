@@ -25,7 +25,7 @@ impl Database {
     ) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool.begin().await.map_err(Error::from)?;
-        
+
         sqlx::query(
             "INSERT INTO applications (id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'primary', 'stopped', ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
@@ -47,7 +47,7 @@ impl Database {
         .execute(&mut *tx)
         .await
         .map_err(Error::from)?;
-        
+
         let app_env_id = uuid::Uuid::new_v4().to_string();
         let db_env_vars = "{}".to_string();
         sqlx::query(
@@ -60,7 +60,7 @@ impl Database {
         .execute(&mut *tx)
         .await
         .map_err(Error::from)?;
-        
+
         tx.commit().await.map_err(Error::from)?;
         Ok(())
     }
@@ -205,7 +205,11 @@ impl Database {
     }
 
     /// Find application IDs whose repo_url matches the given repo (e.g. owner/name) and optional branch.
-    pub async fn find_app_ids_by_repo(&self, repo_full_name: &str, branch: &str) -> AppResult<Vec<String>> {
+    pub async fn find_app_ids_by_repo(
+        &self,
+        repo_full_name: &str,
+        branch: &str,
+    ) -> AppResult<Vec<String>> {
         let pattern_https = format!("%github.com/{}%", repo_full_name);
         let pattern_ssh = format!("%:{}%", repo_full_name);
         let ids: Vec<String> = sqlx::query_scalar(
@@ -220,4 +224,3 @@ impl Database {
         Ok(ids)
     }
 }
-

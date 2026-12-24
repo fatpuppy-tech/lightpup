@@ -5,9 +5,9 @@ use axum::{
     http::{header, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
 };
-use hyper::{Request, body::Incoming};
-use hyper::header::HeaderValue;
 use http_body_util::BodyExt as _;
+use hyper::header::HeaderValue;
+use hyper::{body::Incoming, Request};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::TokioExecutor;
 

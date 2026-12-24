@@ -150,7 +150,10 @@ async fn update_app_environment(
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
     }
-    let name = payload.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    let name = payload
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
     if let Some(ref n) = name {
         if let Err(msg) = validate_name(n, 64) {
             return error::bad_request("Invalid environment name", Some(msg)).into_response();
@@ -199,8 +202,11 @@ async fn delete_app_environment(
         Err(e) => return error_response(&e).into_response(),
     };
     if env.is_default {
-        return error::bad_request("Cannot delete default environment", Some("Set another environment as default first"))
-            .into_response();
+        return error::bad_request(
+            "Cannot delete default environment",
+            Some("Set another environment as default first"),
+        )
+        .into_response();
     }
     match state.db.delete_app_environment(&env_id).await {
         Ok(_) => (axum::http::StatusCode::NO_CONTENT, ()).into_response(),
@@ -238,11 +244,7 @@ async fn set_default_app_environment(
         )))
         .into_response();
     }
-    match state
-        .db
-        .set_default_app_environment(&app_id, &env_id)
-        .await
-    {
+    match state.db.set_default_app_environment(&app_id, &env_id).await {
         Ok(_) => match state.db.get_app_environment(&env_id).await {
             Ok(env) => Json(env).into_response(),
             Err(e) => error_response(&e).into_response(),

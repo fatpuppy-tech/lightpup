@@ -1,10 +1,10 @@
-use axum::Router;
 use axum::routing::get;
+use axum::Router;
 use lightpup::{api, db, docker::DockerManager, proxy, tls::TlsManager, AppState};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous};
 use std::{net::SocketAddr, sync::Arc};
 use tower_http::services::ServeDir;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

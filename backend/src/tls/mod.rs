@@ -20,7 +20,7 @@ impl TlsManager {
     pub fn new(data_dir: PathBuf) -> Self {
         let cert_dir = data_dir.join("certs");
         std::fs::create_dir_all(&cert_dir).ok();
-        
+
         Self {
             data_dir: cert_dir,
             cache: Arc::new(RwLock::new(TlsCache)),
@@ -40,7 +40,7 @@ impl TlsManager {
     }
 
     pub async fn has_certificate(&self, domain: &str) -> bool {
-        self.domain_dir(domain).join("cert.pem").exists() 
+        self.domain_dir(domain).join("cert.pem").exists()
             && self.domain_dir(domain).join("key.pem").exists()
     }
 
@@ -54,35 +54,36 @@ impl TlsManager {
         std::fs::create_dir_all(self.domain_dir(domain))?;
 
         let email = email.unwrap_or("admin@example.com");
-        
+
         let (private_key_pem, csr_der) = generate_csr_and_key(domain)?;
-        
+
         let directory = get_lets_encrypt_directory().await?;
-        
+
         let account_url = register_account(&directory, email).await?;
-        
+
         let order_url = create_order(&directory, &account_url, domain).await?;
-        
+
         let (auth_url, challenge) = poll_for_authorization(&order_url).await?;
-        
-        self.store_http_challenge(&challenge.token, &challenge.key_authorization).await?;
-        
+
+        self.store_http_challenge(&challenge.token, &challenge.key_authorization)
+            .await?;
+
         trigger_challenge_validation(&challenge.url).await?;
-        
+
         tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-        
+
         check_challenge_status(&auth_url).await?;
-        
+
         let cert_url = finalize_order(&directory, &order_url, &account_url, &csr_der).await?;
-        
+
         let cert_pem = download_certificate(&cert_url).await?;
-        
+
         let fullchain = cert_pem.clone();
-        
+
         std::fs::write(self.domain_dir(domain).join("fullchain.pem"), &fullchain)?;
         std::fs::write(self.domain_dir(domain).join("cert.pem"), &fullchain)?;
         std::fs::write(self.domain_dir(domain).join("key.pem"), &private_key_pem)?;
-        
+
         self.clear_http_challenge(&challenge.token).await;
 
         let info = CertificateInfo {
@@ -105,10 +106,10 @@ impl TlsManager {
         tracing::info!("Uploading certificate for domain: {}", domain);
 
         std::fs::create_dir_all(self.domain_dir(domain))?;
-        
+
         std::fs::write(self.domain_dir(domain).join("cert.pem"), cert_pem)?;
         std::fs::write(self.domain_dir(domain).join("key.pem"), key_pem)?;
-        
+
         let fullchain = cert_pem.to_string();
         std::fs::write(self.domain_dir(domain).join("fullchain.pem"), &fullchain)?;
 
@@ -131,7 +132,11 @@ impl TlsManager {
     }
 
     async fn clear_http_challenge(&self, token: &str) {
-        let challenge_path = self.data_dir.join(".well-known").join("acme-challenge").join(token);
+        let challenge_path = self
+            .data_dir
+            .join(".well-known")
+            .join("acme-challenge")
+            .join(token);
         std::fs::remove_file(challenge_path).ok();
     }
 
@@ -140,14 +145,14 @@ impl TlsManager {
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
-        
+
         Ok(())
     }
 }
 
 fn generate_csr_and_key(domain: &str) -> AppResult<(String, Vec<u8>)> {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    
+
     let mut rng = rand::thread_rng();
     let bits = 2048;
     let key = rsa::RsaPrivateKey::new(&mut rng, bits)
@@ -163,15 +168,16 @@ fn generate_csr_and_key(domain: &str) -> AppResult<(String, Vec<u8>)> {
 
     let mut distinguished_name = rcgen::DistinguishedName::new();
     distinguished_name.push(rcgen::DnType::CommonName, domain);
-    
+
     let mut params = rcgen::CertificateParams::default();
     params.distinguished_name = distinguished_name;
-    
-    let cert = params.self_signed(&key_pair)
+
+    let cert = params
+        .self_signed(&key_pair)
         .map_err(|e| Error::Internal(format!("Failed to create self-signed cert: {}", e)))?;
-    
+
     let csr_der = cert.der();
-    
+
     Ok((private_key_pem, csr_der.to_vec()))
 }
 
@@ -190,7 +196,7 @@ async fn get_lets_encrypt_directory() -> AppResult<LeDirectory> {
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to get directory: {}", e)))?;
-    
+
     resp.json::<LeDirectory>()
         .await
         .map_err(|e| Error::Internal(format!("Failed to parse directory: {}", e)))
@@ -203,12 +209,12 @@ struct LeAccount {
 
 async fn register_account(directory: &LeDirectory, email: &str) -> AppResult<String> {
     let client = reqwest::Client::new();
-    
+
     let payload = serde_json::json!({
         "termsOfServiceAgreed": true,
         "contact": [format!("mailto:{}", email)]
     });
-    
+
     let resp = client
         .post(&directory.newAccount)
         .header("Content-Type", "application/jose+json")
@@ -217,13 +223,18 @@ async fn register_account(directory: &LeDirectory, email: &str) -> AppResult<Str
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to register account: {}", e)))?;
-    
-    let location = resp.headers().get("location")
+
+    let location = resp
+        .headers()
+        .get("location")
         .cloned()
         .map(|h| h.to_str().unwrap().to_string());
-    
-    let account: LeAccount = resp.json().await.map_err(|e| Error::Internal(format!("Failed to parse account: {}", e)))?;
-    
+
+    let account: LeAccount = resp
+        .json()
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to parse account: {}", e)))?;
+
     Ok(location.unwrap_or(account.id))
 }
 
@@ -239,20 +250,27 @@ fn new_jose_header() -> serde_json::Value {
 }
 
 fn serialize_jws_payload(payload: &serde_json::Value) -> String {
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-    
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+
     let protected = BASE64.encode(serde_json::to_string(&new_jose_header()).unwrap());
     let payload_b64 = BASE64.encode(payload.to_string());
-    format!("{{\"protected\":\"{}\",\"payload\":\"{}\",\"signature\":\"\"}}", protected, payload_b64)
+    format!(
+        "{{\"protected\":\"{}\",\"payload\":\"{}\",\"signature\":\"\"}}",
+        protected, payload_b64
+    )
 }
 
-async fn create_order(directory: &LeDirectory, account_url: &str, domain: &str) -> AppResult<String> {
+async fn create_order(
+    directory: &LeDirectory,
+    account_url: &str,
+    domain: &str,
+) -> AppResult<String> {
     let client = reqwest::Client::new();
-    
+
     let payload = serde_json::json!({
         "identifiers": [{"type": "dns", "value": domain}]
     });
-    
+
     let resp = client
         .post(&directory.newOrder)
         .header("Content-Type", "application/jose+json")
@@ -262,11 +280,13 @@ async fn create_order(directory: &LeDirectory, account_url: &str, domain: &str) 
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to create order: {}", e)))?;
-    
-    let location = resp.headers().get("location")
+
+    let location = resp
+        .headers()
+        .get("location")
         .cloned()
         .ok_or_else(|| Error::Internal("No location header".to_string()))?;
-    
+
     Ok(location.to_str().unwrap().to_string())
 }
 
@@ -293,7 +313,7 @@ struct LeChallenge {
 
 async fn poll_for_authorization(order_url: &str) -> AppResult<(String, LeChallenge)> {
     let client = reqwest::Client::new();
-    
+
     for _ in 0..10 {
         let resp = client
             .get(order_url)
@@ -301,34 +321,44 @@ async fn poll_for_authorization(order_url: &str) -> AppResult<(String, LeChallen
             .send()
             .await
             .map_err(|e| Error::Internal(format!("Failed to poll order: {}", e)))?;
-        
-        let order: LeOrder = resp.json().await.map_err(|e| Error::Internal(format!("Failed to parse order: {}", e)))?;
-        
+
+        let order: LeOrder = resp
+            .json()
+            .await
+            .map_err(|e| Error::Internal(format!("Failed to parse order: {}", e)))?;
+
         if !order.authorizations.is_empty() {
             let auth_url = &order.authorizations[0];
-            
+
             let resp = client
                 .get(auth_url)
                 .send()
                 .await
                 .map_err(|e| Error::Internal(format!("Failed to get authorization: {}", e)))?;
-            
-            let authz: LeAuthorization = resp.json().await.map_err(|e| Error::Internal(format!("Failed to parse authorization: {}", e)))?;
-            
-            if let Some(challenge) = authz.challenges.into_iter().find(|c| c.challenge_type == "http-01") {
+
+            let authz: LeAuthorization = resp
+                .json()
+                .await
+                .map_err(|e| Error::Internal(format!("Failed to parse authorization: {}", e)))?;
+
+            if let Some(challenge) = authz
+                .challenges
+                .into_iter()
+                .find(|c| c.challenge_type == "http-01")
+            {
                 return Ok((auth_url.clone(), challenge));
             }
         }
-        
+
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     }
-    
+
     Err(Error::Internal("Authorization timeout".to_string()))
 }
 
 async fn trigger_challenge_validation(challenge_url: &str) -> AppResult<()> {
     let client = reqwest::Client::new();
-    
+
     client
         .post(challenge_url)
         .header("Content-Type", "application/jose+json")
@@ -337,43 +367,55 @@ async fn trigger_challenge_validation(challenge_url: &str) -> AppResult<()> {
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to trigger challenge: {}", e)))?;
-    
+
     Ok(())
 }
 
 async fn check_challenge_status(auth_url: &str) -> AppResult<()> {
     let client = reqwest::Client::new();
-    
+
     for _ in 0..10 {
         let resp = client
             .get(auth_url)
             .send()
             .await
             .map_err(|e| Error::Internal(format!("Failed to check challenge: {}", e)))?;
-        
-        let authz: LeAuthorization = resp.json().await.map_err(|e| Error::Internal(format!("Failed to parse: {}", e)))?;
-        
-        if let Some(challenge) = authz.challenges.iter().find(|c| c.challenge_type == "http-01") {
+
+        let authz: LeAuthorization = resp
+            .json()
+            .await
+            .map_err(|e| Error::Internal(format!("Failed to parse: {}", e)))?;
+
+        if let Some(challenge) = authz
+            .challenges
+            .iter()
+            .find(|c| c.challenge_type == "http-01")
+        {
             if !challenge.key_authorization.is_empty() {
                 return Ok(());
             }
         }
-        
+
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     }
-    
+
     Err(Error::Internal("Challenge validation timeout".to_string()))
 }
 
-async fn finalize_order(directory: &LeDirectory, order_url: &str, account_url: &str, csr_der: &[u8]) -> AppResult<String> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-    
+async fn finalize_order(
+    directory: &LeDirectory,
+    order_url: &str,
+    account_url: &str,
+    csr_der: &[u8],
+) -> AppResult<String> {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+
     let client = reqwest::Client::new();
-    
+
     let payload = serde_json::json!({
         "csr": BASE64.encode(csr_der)
     });
-    
+
     let resp = client
         .post(order_url)
         .header("Content-Type", "application/jose+json")
@@ -383,11 +425,13 @@ async fn finalize_order(directory: &LeDirectory, order_url: &str, account_url: &
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to finalize order: {}", e)))?;
-    
-    let location = resp.headers().get("location")
+
+    let location = resp
+        .headers()
+        .get("location")
         .cloned()
         .ok_or_else(|| Error::Internal("No location header".to_string()))?;
-    
+
     Ok(location.to_str().unwrap().to_string())
 }
 
@@ -398,15 +442,18 @@ struct LeCertificate {
 
 async fn download_certificate(cert_url: &str) -> AppResult<String> {
     let client = reqwest::Client::new();
-    
+
     let resp = client
         .get(cert_url)
         .send()
         .await
         .map_err(|e| Error::Internal(format!("Failed to download certificate: {}", e)))?;
-    
-    let cert: LeCertificate = resp.json().await.map_err(|e| Error::Internal(format!("Failed to parse certificate: {}", e)))?;
-    
+
+    let cert: LeCertificate = resp
+        .json()
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to parse certificate: {}", e)))?;
+
     Ok(cert.certificate)
 }
 
@@ -427,7 +474,7 @@ fn extract_expiry(cert_data: &str) -> String {
 fn load_certs(data: &[u8]) -> AppResult<Vec<CertificateDer<'static>>> {
     let mut cursor = std::io::Cursor::new(data);
     let mut certs = Vec::new();
-    
+
     loop {
         match rustls_pemfile::read_one(&mut cursor) {
             Ok(Some(rustls_pemfile::Item::X509Certificate(cert))) => certs.push(cert),
@@ -436,11 +483,11 @@ fn load_certs(data: &[u8]) -> AppResult<Vec<CertificateDer<'static>>> {
             _ => continue,
         }
     }
-    
+
     if certs.is_empty() {
         return Err(Error::InvalidInput("No certificates found".to_string()));
     }
-    
+
     Ok(certs)
 }
 

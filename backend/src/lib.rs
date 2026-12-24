@@ -1,9 +1,9 @@
 pub mod api;
+pub mod crypto;
 pub mod db;
 pub mod docker;
-pub mod scheduler;
 pub mod proxy;
-pub mod crypto;
+pub mod scheduler;
 pub mod sync;
 pub mod tls;
 
@@ -27,22 +27,22 @@ pub struct AppState {
 pub enum Error {
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
-    
+
     #[error("Docker error: {0}")]
     Docker(String),
-    
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("Not found: {0}")]
     NotFound(String),
-    
+
     #[error("Already exists: {0}")]
     AlreadyExists(String),
-    
+
     #[error("Invalid input: {0}")]
     InvalidInput(String),
-    
+
     #[error("Internal: {0}")]
     Internal(String),
 }

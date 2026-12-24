@@ -24,15 +24,24 @@ async fn provision_certificate(
 ) -> Response {
     let domain = payload.domain.trim();
     if domain.is_empty() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(ErrorResponse::new("Domain is required".to_string()))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new("Domain is required".to_string())),
+        )
+            .into_response();
     }
 
-    match state.tls.provision_certificate(domain, payload.email.as_deref()).await {
+    match state
+        .tls
+        .provision_certificate(domain, payload.email.as_deref())
+        .await
+    {
         Ok(info) => Json(info).into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse::new(e.to_string())),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -42,23 +51,40 @@ async fn upload_certificate(
 ) -> Response {
     let domain = payload.domain.trim();
     if domain.is_empty() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(ErrorResponse::new("Domain is required".to_string()))).into_response();
-    }
-    
-    if payload.cert_pem.is_empty() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(ErrorResponse::new("Certificate is required".to_string()))).into_response();
-    }
-    
-    if payload.key_pem.is_empty() {
-        return (axum::http::StatusCode::BAD_REQUEST, Json(ErrorResponse::new("Private key is required".to_string()))).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new("Domain is required".to_string())),
+        )
+            .into_response();
     }
 
-    match state.tls.upload_certificate(domain, &payload.cert_pem, &payload.key_pem).await {
+    if payload.cert_pem.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new("Certificate is required".to_string())),
+        )
+            .into_response();
+    }
+
+    if payload.key_pem.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new("Private key is required".to_string())),
+        )
+            .into_response();
+    }
+
+    match state
+        .tls
+        .upload_certificate(domain, &payload.cert_pem, &payload.key_pem)
+        .await
+    {
         Ok(info) => Json(info).into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse::new(e.to_string())),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -67,17 +93,31 @@ async fn get_certificate_info(
     axum::extract::Path(domain): axum::extract::Path<String>,
 ) -> Response {
     let domain = domain.trim();
-    
+
     if !state.tls.has_certificate(domain).await {
-        return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new(format!("No certificate found for {}", domain)))).into_response();
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(ErrorResponse::new(format!(
+                "No certificate found for {}",
+                domain
+            ))),
+        )
+            .into_response();
     }
 
     let domain_dir = state.tls.cert_dir().join(domain);
     let cert_path = domain_dir.join("cert.pem");
     let key_path = domain_dir.join("key.pem");
-    
+
     if !cert_path.exists() || !key_path.exists() {
-        return (axum::http::StatusCode::NOT_FOUND, Json(ErrorResponse::new(format!("Certificate files missing for {}", domain)))).into_response();
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(ErrorResponse::new(format!(
+                "Certificate files missing for {}",
+                domain
+            ))),
+        )
+            .into_response();
     }
 
     let info = CertificateInfo {
@@ -94,20 +134,21 @@ async fn delete_certificate(
     axum::extract::Path(domain): axum::extract::Path<String>,
 ) -> Response {
     let domain = domain.trim();
-    
+
     match state.tls.delete_certificate(domain).await {
         Ok(()) => Json(serde_json::json!({ "message": "Certificate deleted" })).into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse::new(e.to_string())),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
 async fn list_certificates(State(state): State<AppState>) -> Response {
     let cert_dir = state.tls.cert_dir();
     let mut certificates = Vec::new();
-    
+
     if let Ok(entries) = std::fs::read_dir(cert_dir) {
         for entry in entries.flatten() {
             let path = entry.path();

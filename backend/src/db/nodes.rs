@@ -98,4 +98,3 @@ impl Database {
         Ok(Node::from(row))
     }
 }
-

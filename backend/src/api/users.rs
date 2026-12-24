@@ -28,13 +28,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/users/:id", get(get_user).patch(update_user))
-        .route("/api/users/:id/permissions", get(get_user_permissions).put(set_user_permissions))
+        .route(
+            "/api/users/:id/permissions",
+            get(get_user_permissions).put(set_user_permissions),
+        )
 }
 
-async fn list_users(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-) -> Response {
+async fn list_users(State(state): State<AppState>, current_user: CurrentUser) -> Response {
     if let Err(resp) = require_admin(&current_user) {
         return resp;
     }
@@ -42,7 +42,11 @@ async fn list_users(
         Ok(users) => {
             let mut list = Vec::with_capacity(users.len());
             for u in users {
-                let permissions = state.db.get_user_permissions(&u.id).await.unwrap_or_default();
+                let permissions = state
+                    .db
+                    .get_user_permissions(&u.id)
+                    .await
+                    .unwrap_or_default();
                 list.push(UserInfo {
                     id: u.id.clone(),
                     username: u.username,
@@ -76,7 +80,11 @@ async fn get_user(
         }
         Err(e) => return error_response(&e).into_response(),
     };
-    let permissions = state.db.get_user_permissions(&u.id).await.unwrap_or_default();
+    let permissions = state
+        .db
+        .get_user_permissions(&u.id)
+        .await
+        .unwrap_or_default();
     Json(UserInfo {
         id: u.id,
         username: u.username,
@@ -111,10 +119,20 @@ async fn create_user(
         .filter(|s| !s.is_empty())
         .unwrap_or("member");
     if !["admin", "member", "viewer"].contains(&role) {
-        return error::bad_request("Invalid role", Some("Role must be admin, member, or viewer"))
-            .into_response();
+        return error::bad_request(
+            "Invalid role",
+            Some("Role must be admin, member, or viewer"),
+        )
+        .into_response();
     }
-    if state.db.get_user_by_username(username).await.ok().flatten().is_some() {
+    if state
+        .db
+        .get_user_by_username(username)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": "Username already exists" })),
@@ -132,12 +150,20 @@ async fn create_user(
         }
     };
     let id = Uuid::new_v4().to_string();
-    if let Err(e) = state.db.create_user(&id, username, &password_hash, role).await {
+    if let Err(e) = state
+        .db
+        .create_user(&id, username, &password_hash, role)
+        .await
+    {
         return error_response(&e).into_response();
     }
     match state.db.get_user_by_id(&id).await {
         Ok(Some(u)) => {
-            let permissions = state.db.get_user_permissions(&u.id).await.unwrap_or_default();
+            let permissions = state
+                .db
+                .get_user_permissions(&u.id)
+                .await
+                .unwrap_or_default();
             (
                 StatusCode::CREATED,
                 Json(UserInfo {
@@ -177,8 +203,11 @@ async fn update_user(
         return error::bad_request("Role is required", None::<&str>).into_response();
     };
     if !["admin", "member", "viewer"].contains(&role) {
-        return error::bad_request("Invalid role", Some("Role must be admin, member, or viewer"))
-            .into_response();
+        return error::bad_request(
+            "Invalid role",
+            Some("Role must be admin, member, or viewer"),
+        )
+        .into_response();
     }
     let target = match state.db.get_user_by_id(&id).await {
         Ok(Some(u)) => u,
@@ -217,7 +246,11 @@ async fn update_user(
     }
     match state.db.get_user_by_id(&id).await {
         Ok(Some(u)) => {
-            let permissions = state.db.get_user_permissions(&u.id).await.unwrap_or_default();
+            let permissions = state
+                .db
+                .get_user_permissions(&u.id)
+                .await
+                .unwrap_or_default();
             Json(UserInfo {
                 id: u.id,
                 username: u.username,

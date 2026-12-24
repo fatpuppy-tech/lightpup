@@ -50,9 +50,7 @@ async fn test_create_and_get_deployment() {
     .await
     .unwrap();
 
-    db.create_deployment(deploy_id, app_id, "v1")
-        .await
-        .unwrap();
+    db.create_deployment(deploy_id, app_id, "v1").await.unwrap();
 
     let list = db.get_deployments(app_id).await.unwrap();
     assert_eq!(list.len(), 1);

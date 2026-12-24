@@ -66,10 +66,7 @@ async fn list_recent_deployments(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn get_deployment(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+async fn get_deployment(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_deployment(&id).await {
         Ok(deploy) => Json(deploy).into_response(),
         Err(e) => error_response(&e).into_response(),

@@ -29,14 +29,16 @@ impl Database {
     ) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
         if let Some(logs) = logs {
-            sqlx::query("UPDATE deployments SET status = ?1, logs = ?2, finished_at = ?3 WHERE id = ?4")
-                .bind(status)
-                .bind(logs)
-                .bind(&now)
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(Error::from)?;
+            sqlx::query(
+                "UPDATE deployments SET status = ?1, logs = ?2, finished_at = ?3 WHERE id = ?4",
+            )
+            .bind(status)
+            .bind(logs)
+            .bind(&now)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
         } else {
             sqlx::query("UPDATE deployments SET status = ?1 WHERE id = ?2")
                 .bind(status)
@@ -130,4 +132,3 @@ impl Database {
             .collect())
     }
 }
-

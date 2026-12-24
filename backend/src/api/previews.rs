@@ -1,9 +1,9 @@
 //! Preview environments API: create = build + run container; delete/cleanup = stop + remove.
 
 use crate::api::auth::CurrentUser;
-use crate::api::permissions::{require_can_mutate_project, require_can_view_project};
 use crate::api::deploy::build_image_from_repo;
 use crate::api::error::error_response;
+use crate::api::permissions::{require_can_mutate_project, require_can_view_project};
 use crate::api::types::CreatePreviewRequest;
 use crate::AppState;
 use axum::{
@@ -19,8 +19,14 @@ const PREVIEW_PORT_END: u16 = 65535;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/applications/:id/previews", get(list_previews).post(create_preview))
-        .route("/api/applications/:id/previews/:preview_id", delete(delete_preview))
+        .route(
+            "/api/applications/:id/previews",
+            get(list_previews).post(create_preview),
+        )
+        .route(
+            "/api/applications/:id/previews/:preview_id",
+            delete(delete_preview),
+        )
         .route("/api/previews/:id/cleanup", post(cleanup_preview))
 }
 
@@ -31,7 +37,13 @@ async fn list_previews(
 ) -> Response {
     let project_id = match state.db.get_project_id_for_application(&app_id).await {
         Ok(Some(pid)) => pid,
-        Ok(None) => return (axum::http::StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Application not found" }))).into_response(),
+        Ok(None) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Application not found" })),
+            )
+                .into_response()
+        }
         Err(e) => return error_response(&e).into_response(),
     };
     if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
@@ -51,7 +63,13 @@ async fn create_preview(
 ) -> Response {
     let project_id = match state.db.get_project_id_for_application(&app_id).await {
         Ok(Some(pid)) => pid,
-        Ok(None) => return (axum::http::StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Application not found" }))).into_response(),
+        Ok(None) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Application not found" })),
+            )
+                .into_response()
+        }
         Err(e) => return error_response(&e).into_response(),
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
@@ -66,12 +84,14 @@ async fn create_preview(
         .collect::<String>();
     let short_id = id.get(..8).unwrap_or(&id);
     let url = format!("{}-{}.preview.localhost", slug, short_id);
-    let expires_at = payload.expires_in_days.map(|days| {
-        (chrono::Utc::now() + chrono::Duration::days(days as i64)).to_rfc3339()
-    });
+    let expires_at = payload
+        .expires_in_days
+        .map(|days| (chrono::Utc::now() + chrono::Duration::days(days as i64)).to_rfc3339());
 
-    if let Err(e) =
-        state.db.create_preview(&id, &app_id, &payload.branch, &url, expires_at.as_deref()).await
+    if let Err(e) = state
+        .db
+        .create_preview(&id, &app_id, &payload.branch, &url, expires_at.as_deref())
+        .await
     {
         return error_response(&e).into_response();
     }
@@ -106,7 +126,10 @@ async fn run_preview_build(
     };
 
     if app.build_type != "docker" || app.repo_url.is_none() {
-        tracing::warn!("Preview {}: app has no repo or build_type != docker", preview_id);
+        tracing::warn!(
+            "Preview {}: app has no repo or build_type != docker",
+            preview_id
+        );
         let _ = state.db.update_preview_status(&preview_id, "failed").await;
         return;
     }
@@ -183,7 +206,13 @@ async fn delete_preview(
 ) -> Response {
     let project_id = match state.db.get_project_id_for_application(&app_id).await {
         Ok(Some(pid)) => pid,
-        Ok(None) | Err(_) => return (axum::http::StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Application not found" }))).into_response(),
+        Ok(None) | Err(_) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Application not found" })),
+            )
+                .into_response()
+        }
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
@@ -201,11 +230,27 @@ async fn cleanup_preview(
 ) -> Response {
     let preview = match state.db.get_preview(&id).await {
         Ok(p) => p,
-        Err(_) => return (axum::http::StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Preview not found" }))).into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Preview not found" })),
+            )
+                .into_response()
+        }
     };
-    let project_id = match state.db.get_project_id_for_application(&preview.application_id).await {
+    let project_id = match state
+        .db
+        .get_project_id_for_application(&preview.application_id)
+        .await
+    {
         Ok(Some(pid)) => pid,
-        Ok(None) | Err(_) => return (axum::http::StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Application not found" }))).into_response(),
+        Ok(None) | Err(_) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Application not found" })),
+            )
+                .into_response()
+        }
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;

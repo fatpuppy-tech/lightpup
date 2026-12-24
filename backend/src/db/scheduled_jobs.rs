@@ -27,7 +27,10 @@ impl Database {
         Ok(())
     }
 
-    pub async fn get_scheduled_jobs_by_application(&self, application_id: &str) -> AppResult<Vec<ScheduledJob>> {
+    pub async fn get_scheduled_jobs_by_application(
+        &self,
+        application_id: &str,
+    ) -> AppResult<Vec<ScheduledJob>> {
         let rows = sqlx::query_as::<_, ScheduledJob>(
             "SELECT id, application_id, name, cron_expression, enabled, last_run_at, created_at FROM scheduled_jobs WHERE application_id = ?1 ORDER BY created_at DESC",
         )

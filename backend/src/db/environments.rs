@@ -52,7 +52,10 @@ impl Database {
     }
 
     /// Project ID for an application. Used for permission checks.
-    pub async fn get_project_id_for_application(&self, application_id: &str) -> AppResult<Option<String>> {
+    pub async fn get_project_id_for_application(
+        &self,
+        application_id: &str,
+    ) -> AppResult<Option<String>> {
         let row = sqlx::query_scalar::<_, Option<String>>(
             "SELECT project_id FROM applications WHERE id = ?1",
         )
@@ -63,4 +66,3 @@ impl Database {
         Ok(row.flatten())
     }
 }
-

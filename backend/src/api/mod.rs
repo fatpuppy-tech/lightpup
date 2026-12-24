@@ -1,10 +1,9 @@
 //! API routes: each domain in its own module for readability and maintainability.
 
 mod app_environments;
-mod auth;
 mod applications;
+mod auth;
 mod cron_jobs;
-mod permissions;
 mod dashboard;
 pub mod deploy;
 mod deployments;
@@ -12,14 +11,15 @@ mod error;
 mod github;
 mod instance;
 mod invites;
+mod permissions;
 mod previews;
 mod projects;
 mod proxy;
 mod servers;
+mod ssl;
 mod types;
 mod users;
 mod webhooks;
-mod ssl;
 
 use crate::AppState;
 use axum::{middleware, Router};

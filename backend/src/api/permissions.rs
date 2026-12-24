@@ -58,7 +58,11 @@ pub async fn can_use_terminal(state: &AppState, user: &CurrentUser) -> Result<bo
     if user.role == roles::ADMIN || user.role == roles::MEMBER {
         return Ok(true);
     }
-    let perms = state.db.get_user_permissions(&user.id).await.map_err(|_| internal_error())?;
+    let perms = state
+        .db
+        .get_user_permissions(&user.id)
+        .await
+        .map_err(|_| internal_error())?;
     Ok(perms.iter().any(|p| p == permission_keys::TERMINAL))
 }
 
@@ -79,7 +83,11 @@ pub async fn can_manage_servers(state: &AppState, user: &CurrentUser) -> Result<
     if user.role == roles::ADMIN || user.role == roles::MEMBER {
         return Ok(true);
     }
-    let perms = state.db.get_user_permissions(&user.id).await.map_err(|_| internal_error())?;
+    let perms = state
+        .db
+        .get_user_permissions(&user.id)
+        .await
+        .map_err(|_| internal_error())?;
     Ok(perms.iter().any(|p| p == permission_keys::MANAGE_SERVERS))
 }
 
@@ -91,7 +99,9 @@ pub async fn require_can_manage_servers(
     if can_manage_servers(state, user).await? {
         Ok(())
     } else {
-        Err(forbidden("Server management is not allowed for your account"))
+        Err(forbidden(
+            "Server management is not allowed for your account",
+        ))
     }
 }
 
@@ -169,7 +179,11 @@ pub async fn require_can_view_project(
 }
 
 /// Filter project IDs to those the user is allowed to see. Returns None for "all" (global admin only); otherwise Some(ids), which may be empty if the user has no project memberships.
-pub async fn visible_project_ids(state: &AppState, user_id: &str, user_role: &str) -> Option<Vec<String>> {
+pub async fn visible_project_ids(
+    state: &AppState,
+    user_id: &str,
+    user_role: &str,
+) -> Option<Vec<String>> {
     if user_role == roles::ADMIN {
         return None; // See all
     }

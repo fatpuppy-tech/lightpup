@@ -3,6 +3,7 @@
 use crate::api::deploy;
 use crate::api::error::{internal_error, ErrorResponse};
 use crate::AppState;
+use axum::body::Bytes;
 use axum::{
     extract::State,
     http::HeaderMap,
@@ -10,7 +11,6 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use axum::body::Bytes;
 use serde::Deserialize;
 
 pub fn routes() -> Router<AppState> {
@@ -87,15 +87,14 @@ async fn github_webhook(
         }
     };
 
-    let branch = payload
-        .git_ref
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .to_string();
+    let branch = payload.git_ref.rsplit('/').next().unwrap_or("").to_string();
     let repo_full_name = payload.repository.full_name;
 
-    let matched_app_ids = match state.db.find_app_ids_by_repo(&repo_full_name, &branch).await {
+    let matched_app_ids = match state
+        .db
+        .find_app_ids_by_repo(&repo_full_name, &branch)
+        .await
+    {
         Ok(ids) => ids,
         Err(e) => return internal_error(e.to_string()).into_response(),
     };
@@ -104,12 +103,8 @@ async fn github_webhook(
         let state_clone = state.clone();
         let id_clone = app_id.clone();
         tokio::spawn(async move {
-            let _ = deploy::create_and_run_deployment(
-                state_clone,
-                id_clone,
-                "latest".to_string(),
-            )
-            .await;
+            let _ = deploy::create_and_run_deployment(state_clone, id_clone, "latest".to_string())
+                .await;
         });
     }
 

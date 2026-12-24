@@ -7,18 +7,11 @@ impl Database {
         &self,
         application_id: &str,
     ) -> AppResult<Vec<super::types::ApplicationEnvironment>> {
-        let rows = sqlx::query_as::<_, (
-            String,
-            String,
-            String,
-            String,
-            i32,
-            String,
-        )>(
+        let rows = sqlx::query_as::<_, (String, String, String, String, i32, String)>(
             "SELECT id, application_id, name, env_vars, is_default, created_at 
              FROM application_environments 
              WHERE application_id = ?1 
-             ORDER BY is_default DESC, name"
+             ORDER BY is_default DESC, name",
         )
         .bind(application_id)
         .fetch_all(&self.pool)
@@ -46,17 +39,10 @@ impl Database {
         &self,
         env_id: &str,
     ) -> AppResult<super::types::ApplicationEnvironment> {
-        let row = sqlx::query_as::<_, (
-            String,
-            String,
-            String,
-            String,
-            i32,
-            String,
-        )>(
+        let row = sqlx::query_as::<_, (String, String, String, String, i32, String)>(
             "SELECT id, application_id, name, env_vars, is_default, created_at 
              FROM application_environments 
-             WHERE id = ?1"
+             WHERE id = ?1",
         )
         .bind(env_id)
         .fetch_one(&self.pool)
@@ -102,15 +88,13 @@ impl Database {
         name: &str,
         env_vars: &str,
     ) -> AppResult<()> {
-        sqlx::query(
-            "UPDATE application_environments SET name = ?2, env_vars = ?3 WHERE id = ?1",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(env_vars)
-        .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        sqlx::query("UPDATE application_environments SET name = ?2, env_vars = ?3 WHERE id = ?1")
+            .bind(id)
+            .bind(name)
+            .bind(env_vars)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
         Ok(())
     }
 
@@ -132,7 +116,7 @@ impl Database {
         env_id: &str,
     ) -> AppResult<()> {
         let mut tx = self.pool.begin().await.map_err(Error::from)?;
-        
+
         sqlx::query("UPDATE application_environments SET is_default = 0 WHERE application_id = ?1")
             .bind(application_id)
             .execute(&mut *tx)
@@ -149,7 +133,11 @@ impl Database {
         Ok(())
     }
 
-    pub async fn update_default_app_env_vars(&self, application_id: &str, env_vars: &str) -> AppResult<()> {
+    pub async fn update_default_app_env_vars(
+        &self,
+        application_id: &str,
+        env_vars: &str,
+    ) -> AppResult<()> {
         sqlx::query(
             "UPDATE application_environments SET env_vars = ?2 WHERE application_id = ?1 AND is_default = 1",
         )

@@ -14,7 +14,11 @@ impl Database {
         Ok(rows)
     }
 
-    pub async fn set_user_permissions(&self, user_id: &str, permissions: &[String]) -> AppResult<()> {
+    pub async fn set_user_permissions(
+        &self,
+        user_id: &str,
+        permissions: &[String],
+    ) -> AppResult<()> {
         let mut tx = self.pool.begin().await.map_err(Error::from)?;
         sqlx::query("DELETE FROM user_permissions WHERE user_id = ?1")
             .bind(user_id)

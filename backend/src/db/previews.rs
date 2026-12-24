@@ -114,7 +114,11 @@ impl Database {
             .into_iter()
             .map(|p| p as u16)
             .chain(app_staging.into_iter().filter_map(|p| p.map(|x| x as u16)))
-            .chain(preview_ports.into_iter().filter_map(|p| p.map(|x| x as u16)))
+            .chain(
+                preview_ports
+                    .into_iter()
+                    .filter_map(|p| p.map(|x| x as u16)),
+            )
             .collect();
         used.sort_unstable();
         used.dedup();
@@ -149,4 +153,3 @@ impl Database {
         Ok(ids)
     }
 }
-

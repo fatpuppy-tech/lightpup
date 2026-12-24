@@ -104,14 +104,12 @@ impl Database {
         };
         let project_vars = self.list_project_env(&project_id).await?;
         let app_vars = self.list_application_env(application_id).await?;
-        
+
         let app_envs = self.list_app_environments(application_id).await?;
         let default_app_env = app_envs.iter().find(|e| e.is_default);
-        
-        let mut by_key: std::collections::HashMap<String, String> = project_vars
-            .into_iter()
-            .map(|e| (e.key, e.value))
-            .collect();
+
+        let mut by_key: std::collections::HashMap<String, String> =
+            project_vars.into_iter().map(|e| (e.key, e.value)).collect();
         for e in app_vars {
             by_key.insert(e.key, e.value);
         }

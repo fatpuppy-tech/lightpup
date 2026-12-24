@@ -49,10 +49,20 @@ async fn create_invite(
         .filter(|s| !s.is_empty())
         .unwrap_or("member");
     if !["admin", "member", "viewer"].contains(&role) {
-        return error::bad_request("Invalid role", Some("Role must be admin, member, or viewer"))
-            .into_response();
+        return error::bad_request(
+            "Invalid role",
+            Some("Role must be admin, member, or viewer"),
+        )
+        .into_response();
     }
-    if state.db.get_user_by_username(username).await.ok().flatten().is_some() {
+    if state
+        .db
+        .get_user_by_username(username)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": "Username already exists" })),
@@ -62,7 +72,11 @@ async fn create_invite(
     let expires_in_days = payload.expires_in_days.unwrap_or(7).min(365);
     let id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().to_string();
-    let email = payload.email.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let email = payload
+        .email
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     if let Err(e) = state
         .db
         .create_invite_token(&id, &token, username, role, email, expires_in_days)
@@ -72,7 +86,8 @@ async fn create_invite(
     }
     let base = app_base_url();
     let invite_link = format!("{}/#/invite?token={}", base.trim_end_matches('/'), token);
-    let expires_at = (chrono::Utc::now() + chrono::Duration::days(expires_in_days as i64)).to_rfc3339();
+    let expires_at =
+        (chrono::Utc::now() + chrono::Duration::days(expires_in_days as i64)).to_rfc3339();
     #[derive(serde::Serialize)]
     struct CreateInviteResponse {
         invite_link: String,
@@ -94,10 +109,7 @@ async fn create_invite(
         .into_response()
 }
 
-async fn get_invite(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-) -> Response {
+async fn get_invite(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match state.db.get_invite_by_token(&token).await {
         Ok(Some(inv)) => Json(serde_json::json!({
             "username": inv.username,
@@ -138,7 +150,14 @@ async fn accept_invite(
         Err(e) => return error_response(&e).into_response(),
     };
     // Double-check username not taken (race)
-    if state.db.get_user_by_username(&inv.username).await.ok().flatten().is_some() {
+    if state
+        .db
+        .get_user_by_username(&inv.username)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": "Username already exists" })),
