@@ -88,27 +88,36 @@ pub fn validate_name(name: &str, max_len: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate optional domain: if present, non-empty and reasonable length.
-pub fn validate_domain_optional(domain: Option<&str>) -> Result<(), String> {
-    let Some(d) = domain else { return Ok(()) };
-    let d = d.trim();
-    if d.is_empty() {
-        return Ok(());
+/// Validate a hostname. Also used to build certificate paths, so it must never allow `/` or `..`.
+pub fn validate_domain(domain: &str) -> Result<(), String> {
+    if domain.is_empty() {
+        return Err("Domain is required".to_string());
     }
-    if d.len() > DOMAIN_MAX_LEN {
+    if domain.len() > DOMAIN_MAX_LEN {
         return Err(format!(
             "Domain must be at most {} characters",
             DOMAIN_MAX_LEN
         ));
     }
-    // Basic hostname: allow letters, digits, hyphen, dot
-    if !d
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-    {
-        return Err("Domain contains invalid characters".to_string());
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    if !domain.split('.').all(valid_label) {
+        return Err("Domain is not a valid hostname".to_string());
     }
     Ok(())
+}
+
+/// Validate optional domain: empty means "no domain".
+pub fn validate_domain_optional(domain: Option<&str>) -> Result<(), String> {
+    match domain.map(str::trim) {
+        None | Some("") => Ok(()),
+        Some(d) => validate_domain(d),
+    }
 }
 
 /// Validate port range.
@@ -120,5 +129,23 @@ pub fn validate_port(port: u16) -> Result<(), String> {
             "Port must be between {} and {}",
             PORT_MIN, PORT_MAX
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_validation() {
+        for ok in ["localhost", "app.example.com", "a-b.example.com"] {
+            assert!(validate_domain(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "../etc", "a/b", "-a.com", "a..com", "a b.com",
+        ] {
+            assert!(validate_domain(bad).is_err(), "{bad}");
+        }
+        assert!(validate_domain_optional(Some("  ")).is_ok());
     }
 }

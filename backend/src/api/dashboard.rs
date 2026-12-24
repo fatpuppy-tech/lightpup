@@ -1,6 +1,8 @@
 //! Dashboard summary API.
 
+use crate::api::auth::CurrentUser;
 use crate::api::error::error_response;
+use crate::api::permissions::visible_project_ids;
 use crate::api::types::{DashboardDeployment, DashboardResponse};
 use crate::AppState;
 use axum::{
@@ -14,37 +16,23 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/dashboard", get(dashboard))
 }
 
-async fn dashboard(State(state): State<AppState>) -> Response {
-    let (project_count, environment_count, application_count, running_app_count, deployment_count) =
-        match state.db.get_dashboard_counts().await {
-            Ok(c) => c,
-            Err(e) => return error_response(&e).into_response(),
-        };
-
-    let recent = match state.db.get_recent_deployments_with_app(10).await {
-        Ok(pairs) => pairs
-            .into_iter()
-            .map(|(d, app_name, app_domain)| DashboardDeployment {
-                id: d.id,
-                application_id: d.application_id,
-                application_name: app_name,
-                application_domain: app_domain,
-                version: d.version,
-                status: d.status,
-                started_at: d.started_at,
-                finished_at: d.finished_at,
-            })
-            .collect(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-
-    let payload = DashboardResponse {
-        project_count,
-        environment_count,
-        application_count,
-        running_app_count,
-        deployment_count,
-        recent_deployments: recent,
-    };
-    Json(payload).into_response()
+async fn dashboard(State(state): State<AppState>, user: CurrentUser) -> Response {
+    let visible = visible_project_ids(&state, &user.id, &user.role).await;
+    let result = async {
+        Ok::<_, crate::Error>(DashboardResponse {
+            counts: state.db.get_dashboard_counts(visible.as_deref()).await?,
+            recent_deployments: state
+                .db
+                .get_recent_deployments_with_app(visible.as_deref(), 10)
+                .await?
+                .into_iter()
+                .map(DashboardDeployment::from)
+                .collect(),
+        })
+    }
+    .await;
+    match result {
+        Ok(summary) => Json(summary).into_response(),
+        Err(e) => error_response(&e).into_response(),
+    }
 }

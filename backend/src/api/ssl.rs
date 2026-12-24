@@ -1,4 +1,5 @@
-use crate::api::error::ErrorResponse;
+use crate::api::auth::{require_admin, CurrentUser};
+use crate::api::error::{bad_request, validate_domain, ErrorResponse};
 use crate::api::types::{ProvisionRequest, UploadCertificateRequest};
 use crate::tls::CertificateInfo;
 use crate::AppState;
@@ -20,15 +21,15 @@ pub fn routes() -> Router<AppState> {
 
 async fn provision_certificate(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Json(payload): Json<ProvisionRequest>,
 ) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let domain = payload.domain.trim();
-    if domain.is_empty() {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("Domain is required".to_string())),
-        )
-            .into_response();
+    if let Err(msg) = validate_domain(domain) {
+        return bad_request("Invalid domain", Some(msg)).into_response();
     }
 
     match state
@@ -47,15 +48,15 @@ async fn provision_certificate(
 
 async fn upload_certificate(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Json(payload): Json<UploadCertificateRequest>,
 ) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let domain = payload.domain.trim();
-    if domain.is_empty() {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("Domain is required".to_string())),
-        )
-            .into_response();
+    if let Err(msg) = validate_domain(domain) {
+        return bad_request("Invalid domain", Some(msg)).into_response();
     }
 
     if payload.cert_pem.is_empty() {
@@ -90,9 +91,16 @@ async fn upload_certificate(
 
 async fn get_certificate_info(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     axum::extract::Path(domain): axum::extract::Path<String>,
 ) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let domain = domain.trim();
+    if let Err(msg) = validate_domain(domain) {
+        return bad_request("Invalid domain", Some(msg)).into_response();
+    }
 
     if !state.tls.has_certificate(domain).await {
         return (
@@ -131,9 +139,16 @@ async fn get_certificate_info(
 
 async fn delete_certificate(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     axum::extract::Path(domain): axum::extract::Path<String>,
 ) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let domain = domain.trim();
+    if let Err(msg) = validate_domain(domain) {
+        return bad_request("Invalid domain", Some(msg)).into_response();
+    }
 
     match state.tls.delete_certificate(domain).await {
         Ok(()) => Json(serde_json::json!({ "message": "Certificate deleted" })).into_response(),
@@ -145,7 +160,10 @@ async fn delete_certificate(
     }
 }
 
-async fn list_certificates(State(state): State<AppState>) -> Response {
+async fn list_certificates(State(state): State<AppState>, current_user: CurrentUser) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let cert_dir = state.tls.cert_dir();
     let mut certificates = Vec::new();
 

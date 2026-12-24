@@ -236,21 +236,15 @@ async fn list_recent_applications(
     State(state): State<AppState>,
     current_user: CurrentUser,
 ) -> Response {
-    let visible_ids = visible_project_ids(&state, &current_user.id, &current_user.role).await;
-    let apps_with_project: Vec<_> =
-        match state.db.get_recent_applications_with_project_ids(12).await {
-            Ok(a) => a,
-            Err(e) => return error_response(&e).into_response(),
-        };
-    let apps: Vec<_> = match &visible_ids {
-        None => apps_with_project.into_iter().map(|(app, _)| app).collect(),
-        Some(ids) => apps_with_project
-            .into_iter()
-            .filter(|(_, pid)| ids.contains(pid))
-            .map(|(app, _)| app)
-            .collect(),
-    };
-    Json(apps).into_response()
+    let visible = visible_project_ids(&state, &current_user.id, &current_user.role).await;
+    match state
+        .db
+        .get_recent_applications(visible.as_deref(), 12)
+        .await
+    {
+        Ok(apps) => Json(apps).into_response(),
+        Err(e) => error_response(&e).into_response(),
+    }
 }
 
 async fn update_application(

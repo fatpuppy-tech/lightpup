@@ -10,6 +10,7 @@
 //! - **Everyone else**: can only see and act on projects they are a member of (project_members with viewer/member/admin). Users with no project_members rows see no projects.
 
 use crate::api::auth::CurrentUser;
+use crate::api::error::{error_response, not_found};
 use crate::AppState;
 use axum::{
     http::StatusCode,
@@ -121,8 +122,8 @@ pub fn require_member(user: &CurrentUser) -> Result<(), Response> {
     Ok(())
 }
 
-/// Require that the user can mutate the given project: either global admin/member with no project scoping,
-/// or has a project_member row for this project with role member or admin.
+/// Require that the user can mutate the given project: a global admin, or a member of this
+/// project with the member or admin role.
 pub async fn require_can_mutate_project(
     state: &AppState,
     user: &CurrentUser,
@@ -135,15 +136,6 @@ pub async fn require_can_mutate_project(
         Ok(ids) => ids,
         Err(_) => return Err(internal_error()),
     };
-    // No project_members rows => global member/viewer; allow mutate only if global member.
-    if project_ids.is_empty() {
-        return if user.role == roles::MEMBER {
-            Ok(())
-        } else {
-            Err(forbidden("Viewer role cannot perform this action"))
-        };
-    }
-    // Has project_members => must have access to this project with member or admin role.
     if !project_ids.iter().any(|id| id.as_str() == project_id) {
         return Err(forbidden("No access to this project"));
     }
@@ -178,6 +170,23 @@ pub async fn require_can_view_project(
     Err(forbidden("No access to this project"))
 }
 
+/// Require view access to the project that owns the application.
+pub async fn require_can_view_application(
+    state: &AppState,
+    user: &CurrentUser,
+    application_id: &str,
+) -> Result<(), Response> {
+    match state
+        .db
+        .get_project_id_for_application(application_id)
+        .await
+    {
+        Ok(Some(project_id)) => require_can_view_project(state, user, &project_id).await,
+        Ok(None) => Err(not_found("Application not found").into_response()),
+        Err(e) => Err(error_response(&e).into_response()),
+    }
+}
+
 /// Filter project IDs to those the user is allowed to see. Returns None for "all" (global admin only); otherwise Some(ids), which may be empty if the user has no project memberships.
 pub async fn visible_project_ids(
     state: &AppState,
@@ -187,8 +196,14 @@ pub async fn visible_project_ids(
     if user_role == roles::ADMIN {
         return None; // See all
     }
-    let ids = state.db.get_project_ids_for_user(user_id).await.ok()?;
-    Some(ids)
+    // On a database error show nothing rather than everything.
+    Some(
+        state
+            .db
+            .get_project_ids_for_user(user_id)
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 fn forbidden(message: &str) -> Response {

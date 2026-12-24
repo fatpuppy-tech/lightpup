@@ -2,7 +2,9 @@
 
 use crate::api::auth::CurrentUser;
 use crate::api::error::error_response;
-use crate::api::permissions::{require_can_mutate_project, require_can_view_project};
+use crate::api::permissions::{
+    require_can_mutate_project, require_can_view_application, require_can_view_project,
+};
 use crate::api::types::{CreateCronJobRequest, UpdateCronJobRequest};
 use crate::db::ScheduledJob;
 use crate::AppState;
@@ -125,10 +127,18 @@ async fn create_cron_job(
     }
 }
 
-async fn get_cron_job(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match state.db.get_scheduled_job(&id).await {
-        Ok(job) => Json(job).into_response(),
-        Err(e) => error_response(&e).into_response(),
+async fn get_cron_job(
+    State(state): State<AppState>,
+    current_user: CurrentUser,
+    Path(id): Path<String>,
+) -> Response {
+    let job = match state.db.get_scheduled_job(&id).await {
+        Ok(job) => job,
+        Err(e) => return error_response(&e).into_response(),
+    };
+    match require_can_view_application(&state, &current_user, &job.application_id).await {
+        Ok(()) => Json(job).into_response(),
+        Err(resp) => resp,
     }
 }
 

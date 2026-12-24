@@ -77,31 +77,34 @@ const PENDING_2FA_COOKIE: &str = "lp_pending_2fa";
 const SESSION_MAX_AGE_DAYS: i64 = 30;
 const PENDING_2FA_MAX_AGE_MINS: i64 = 5;
 
-fn is_public_auth_path(path: &str) -> bool {
-    if matches!(
-        path,
-        "/api/auth/setup" | "/api/auth/login" | "/api/auth/2fa/verify" | "/api/auth/setup-required"
-    ) {
+/// Deployed apps often live on sibling subdomains of the dashboard. Those are "same-site", so the
+/// browser sends them our Lax session cookie: writes and WebSockets must also match on origin.
+fn origin_is_allowed(state: &AppState, req: &Request<axum::body::Body>) -> bool {
+    let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok());
+    if req.method().is_safe() && header(axum::http::header::UPGRADE).is_none() {
         return true;
     }
-    // Invite get/accept are public (token in path)
-    if path.starts_with("/api/invite/") {
+    // Browsers always send Origin on these requests; other clients carry no ambient cookies.
+    let Some(origin) = header(axum::http::header::ORIGIN) else {
         return true;
-    }
-    false
+    };
+    let same_host =
+        origin.split_once("://").map(|(_, host)| host) == header(axum::http::header::HOST);
+    same_host || origin == state.config.app_url
 }
 
-/// Middleware: require valid session for /api/* (except public auth paths) and attach CurrentUser to request.
+/// Middleware for protected routes: require a valid session and attach `CurrentUser` to the request.
 pub async fn require_auth_middleware(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let path = req.uri().path();
-    tracing::debug!("Middleware: path = {}", path);
-    if !path.starts_with("/api/") || is_public_auth_path(path) {
-        tracing::debug!("Middleware: skipping auth for {}", path);
-        return next.run(req).await;
+    if !origin_is_allowed(&state, &req) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Cross-origin request rejected" })),
+        )
+            .into_response();
     }
     let jar = CookieJar::from_headers(req.headers());
     let token = match jar.get(SESSION_COOKIE).map(|c| c.value().to_string()) {
@@ -184,7 +187,10 @@ fn github_oauth_config() -> Option<(String, String, String)> {
     Some((client_id, client_secret, base_url))
 }
 
-async fn github_oauth_start(jar: CookieJar) -> Response {
+async fn github_oauth_start(current_user: CurrentUser, jar: CookieJar) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let (client_id, _, base_url) = match github_oauth_config() {
         Some(t) => t,
         None => {
@@ -226,9 +232,13 @@ struct GithubTokenResponse {
 
 async fn github_oauth_callback(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Query(query): Query<GithubCallbackQuery>,
     jar: CookieJar,
 ) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     let (client_id, client_secret, base_url) = match github_oauth_config() {
         Some(t) => t,
         None => {
@@ -343,7 +353,13 @@ async fn github_integration_status(State(state): State<AppState>) -> Response {
     Json(serde_json::json!({ "connected": connected })).into_response()
 }
 
-async fn github_integration_disconnect(State(state): State<AppState>) -> Response {
+async fn github_integration_disconnect(
+    State(state): State<AppState>,
+    current_user: CurrentUser,
+) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
     match state.db.delete_setting("github_token").await {
         Ok(()) => Json(serde_json::json!({ "disconnected": true })).into_response(),
         Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

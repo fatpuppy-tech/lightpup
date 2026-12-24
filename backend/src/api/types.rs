@@ -155,12 +155,24 @@ pub struct DashboardDeployment {
 
 #[derive(Serialize)]
 pub struct DashboardResponse {
-    pub project_count: i64,
-    pub environment_count: i64,
-    pub application_count: i64,
-    pub running_app_count: i64,
-    pub deployment_count: i64,
+    #[serde(flatten)]
+    pub counts: crate::db::DashboardCounts,
     pub recent_deployments: Vec<DashboardDeployment>,
+}
+
+impl From<(crate::db::Deployment, String, Option<String>)> for DashboardDeployment {
+    fn from((d, app_name, app_domain): (crate::db::Deployment, String, Option<String>)) -> Self {
+        Self {
+            id: d.id,
+            application_id: d.application_id,
+            application_name: app_name,
+            application_domain: app_domain,
+            version: d.version,
+            status: d.status,
+            started_at: d.started_at,
+            finished_at: d.finished_at,
+        }
+    }
 }
 
 #[derive(Serialize)]

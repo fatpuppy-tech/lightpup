@@ -2,7 +2,7 @@
 use crate::api::auth::CurrentUser;
 use crate::api::error::{self, error_response, validate_name};
 use crate::api::permissions::{
-    require_admin, require_can_mutate_project, require_can_view_project, require_member,
+    require_admin, require_can_mutate_project, require_can_view_project, require_member, roles,
     visible_project_ids,
 };
 use crate::api::types::{
@@ -73,10 +73,22 @@ async fn create_project(
         .create_project(&id, payload.name.trim(), payload.description.as_deref())
         .await
     {
-        Ok(_) => match state.db.get_project(&id).await {
-            Ok(project) => Json(project).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
+        Ok(_) => {
+            // Non-admins only see projects they belong to, so the creator has to join.
+            if current_user.role != roles::ADMIN {
+                if let Err(e) = state
+                    .db
+                    .add_project_member(&current_user.id, &id, roles::ADMIN)
+                    .await
+                {
+                    return error_response(&e).into_response();
+                }
+            }
+            match state.db.get_project(&id).await {
+                Ok(project) => Json(project).into_response(),
+                Err(e) => error_response(&e).into_response(),
+            }
+        }
         Err(e) => error_response(&e).into_response(),
     }
 }

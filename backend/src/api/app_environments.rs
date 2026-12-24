@@ -74,7 +74,7 @@ async fn get_app_environment(
     if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
         return resp;
     }
-    match state.db.get_app_environment(&env_id).await {
+    match state.db.get_app_environment(&app_id, &env_id).await {
         Ok(env) => Json(env).into_response(),
         Err(e) => error_response(&e).into_response(),
     }
@@ -116,7 +116,7 @@ async fn create_app_environment(
         .create_app_environment(&id, &app_id, payload.name.trim(), &env_vars, false)
         .await
     {
-        Ok(_) => match state.db.get_app_environment(&id).await {
+        Ok(_) => match state.db.get_app_environment(&app_id, &id).await {
             Ok(env) => (axum::http::StatusCode::CREATED, Json(env)).into_response(),
             Err(e) => error_response(&e).into_response(),
         },
@@ -159,7 +159,7 @@ async fn update_app_environment(
             return error::bad_request("Invalid environment name", Some(msg)).into_response();
         }
     }
-    let env = match state.db.get_app_environment(&env_id).await {
+    let env = match state.db.get_app_environment(&app_id, &env_id).await {
         Ok(e) => e,
         Err(e) => return error_response(&e).into_response(),
     };
@@ -170,7 +170,7 @@ async fn update_app_environment(
         .update_app_environment(&env_id, &new_name, &new_vars)
         .await
     {
-        Ok(_) => match state.db.get_app_environment(&env_id).await {
+        Ok(_) => match state.db.get_app_environment(&app_id, &env_id).await {
             Ok(env) => Json(env).into_response(),
             Err(e) => error_response(&e).into_response(),
         },
@@ -197,7 +197,7 @@ async fn delete_app_environment(
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
     }
-    let env = match state.db.get_app_environment(&env_id).await {
+    let env = match state.db.get_app_environment(&app_id, &env_id).await {
         Ok(e) => e,
         Err(e) => return error_response(&e).into_response(),
     };
@@ -233,7 +233,7 @@ async fn set_default_app_environment(
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
     }
-    let env = match state.db.get_app_environment(&env_id).await {
+    let env = match state.db.get_app_environment(&app_id, &env_id).await {
         Ok(e) => e,
         Err(e) => return error_response(&e).into_response(),
     };
@@ -245,7 +245,7 @@ async fn set_default_app_environment(
         .into_response();
     }
     match state.db.set_default_app_environment(&app_id, &env_id).await {
-        Ok(_) => match state.db.get_app_environment(&env_id).await {
+        Ok(_) => match state.db.get_app_environment(&app_id, &env_id).await {
             Ok(env) => Json(env).into_response(),
             Err(e) => error_response(&e).into_response(),
         },

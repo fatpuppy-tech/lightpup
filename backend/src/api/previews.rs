@@ -2,7 +2,7 @@
 
 use crate::api::auth::CurrentUser;
 use crate::api::deploy::build_image_from_repo;
-use crate::api::error::error_response;
+use crate::api::error::{error_response, not_found};
 use crate::api::permissions::{require_can_mutate_project, require_can_view_project};
 use crate::api::types::CreatePreviewRequest;
 use crate::AppState;
@@ -216,6 +216,11 @@ async fn delete_preview(
     };
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
+    }
+    match state.db.get_preview(&preview_id).await {
+        Ok(preview) if preview.application_id == app_id => {}
+        Ok(_) => return not_found("Preview not found").into_response(),
+        Err(e) => return error_response(&e).into_response(),
     }
     match stop_and_delete_preview_container(&state, &preview_id).await {
         Ok(_) => Json(serde_json::json!({"deleted": true})).into_response(),

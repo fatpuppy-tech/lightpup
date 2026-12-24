@@ -66,37 +66,33 @@ impl Database {
     }
 
     pub async fn get_applications(&self, project_id: &str) -> AppResult<Vec<Application>> {
-        let rows = sqlx::query(
-            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, build_type, node_id, live_deployment_id, health_path, health_timeout_secs FROM applications WHERE project_id = ?1",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        let rows = sqlx::query("SELECT * FROM applications WHERE project_id = ?1")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
         Ok(rows.into_iter().map(application_from_row).collect())
     }
 
     pub async fn get_application(&self, id: &str) -> AppResult<Application> {
-        let row = sqlx::query(
-            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, build_type, node_id, live_deployment_id, health_path, health_timeout_secs FROM applications WHERE id = ?1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
-        .ok_or_else(|| Error::NotFound(format!("Application {} not found", id)))?;
+        let row = sqlx::query("SELECT * FROM applications WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?
+            .ok_or_else(|| Error::NotFound(format!("Application {} not found", id)))?;
         Ok(application_from_row(row))
     }
 
     pub async fn get_application_by_domain(&self, domain: &str) -> AppResult<Application> {
-        let row = sqlx::query(
-            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, build_type, node_id, live_deployment_id, health_path, health_timeout_secs FROM applications WHERE domain = ?1",
-        )
-        .bind(domain)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
-        .ok_or_else(|| Error::NotFound(format!("Application for domain {} not found", domain)))?;
+        let row = sqlx::query("SELECT * FROM applications WHERE domain = ?1")
+            .bind(domain)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?
+            .ok_or_else(|| {
+                Error::NotFound(format!("Application for domain {} not found", domain))
+            })?;
         Ok(application_from_row(row))
     }
 
@@ -204,23 +200,48 @@ impl Database {
         Ok(rows)
     }
 
-    /// Find application IDs whose repo_url matches the given repo (e.g. owner/name) and optional branch.
-    pub async fn find_app_ids_by_repo(
-        &self,
-        repo_full_name: &str,
-        branch: &str,
-    ) -> AppResult<Vec<String>> {
-        let pattern_https = format!("%github.com/{}%", repo_full_name);
-        let pattern_ssh = format!("%:{}%", repo_full_name);
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM applications WHERE repo_url IS NOT NULL AND (repo_url LIKE ?1 OR repo_url LIKE ?2) AND (repo_branch IS NULL OR repo_branch = ?3)",
+    /// Applications built from `repo` (`owner/name`) at `branch`.
+    pub async fn find_app_ids_by_repo(&self, repo: &str, branch: &str) -> AppResult<Vec<String>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, repo_url FROM applications \
+             WHERE repo_url IS NOT NULL AND COALESCE(NULLIF(repo_branch, ''), 'main') = ?1",
         )
-        .bind(&pattern_https)
-        .bind(&pattern_ssh)
         .bind(branch)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(ids)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, url)| github_repo_name(url).eq_ignore_ascii_case(repo))
+            .map(|(id, _)| id)
+            .collect())
+    }
+}
+
+/// `owner/name` from any way a GitHub repository can be written.
+fn github_repo_name(url: &str) -> &str {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    match url.find("github.com") {
+        Some(i) => url[i + "github.com".len()..].trim_start_matches(['/', ':']),
+        None => url,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::github_repo_name;
+
+    #[test]
+    fn normalizes_github_urls() {
+        for url in [
+            "org/app",
+            "https://github.com/org/app",
+            "https://github.com/org/app.git",
+            "https://token@github.com/org/app/",
+            "git@github.com:org/app.git",
+        ] {
+            assert_eq!(github_repo_name(url), "org/app", "{url}");
+        }
+        assert_ne!(github_repo_name("https://github.com/org/app2"), "org/app");
     }
 }

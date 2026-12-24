@@ -32,8 +32,8 @@ use crate::{AppResult, Error};
 
 pub use env_vars::EnvVar;
 pub use types::{
-    Application, ApplicationEnvironment, Deployment, Environment, Node, PreviewEnvironment,
-    Project, ProxyAppRow, ScheduledJob, User,
+    Application, ApplicationEnvironment, DashboardCounts, Deployment, Environment, Node,
+    PreviewEnvironment, Project, ProxyAppRow, ScheduledJob, User,
 };
 
 /// Primary entry point for DB access. All query methods are implemented across
@@ -82,4 +82,9 @@ impl Database {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
+}
+
+/// Encode ids for `column IN (SELECT value FROM json_each(?))`; `None` binds as NULL.
+fn json_ids(ids: Option<&[String]>) -> Option<String> {
+    ids.map(|ids| serde_json::json!(ids).to_string())
 }

@@ -119,6 +119,8 @@ pub struct Node {
     pub address: String,
     pub ssh_user: Option<String>,
     pub ssh_key_path: Option<String>,
+    /// Private key; write-only over the API.
+    #[serde(skip_serializing, default)]
     pub ssh_key_content: Option<String>,
     pub is_active: bool,
     pub created_at: String,
@@ -132,4 +134,13 @@ pub struct User {
     pub totp_secret: Option<String>,
     pub role: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, FromRow)]
+pub struct DashboardCounts {
+    pub project_count: i64,
+    pub environment_count: i64,
+    pub application_count: i64,
+    pub running_app_count: i64,
+    pub deployment_count: i64,
 }

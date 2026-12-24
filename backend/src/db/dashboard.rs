@@ -1,76 +1,43 @@
-use sqlx::Row;
-
-use crate::{AppResult, Error};
+use crate::AppResult;
 
 use super::rows::application_from_row;
-use super::{Application, Database};
+use super::{json_ids, Application, DashboardCounts, Database};
 
 impl Database {
-    /// List recent applications across all environments for dashboard.
-    pub async fn get_recent_applications(&self, limit: u32) -> AppResult<Vec<Application>> {
+    /// Newest applications, limited to `project_ids` (`None` means all projects).
+    pub async fn get_recent_applications(
+        &self,
+        project_ids: Option<&[String]>,
+        limit: u32,
+    ) -> AppResult<Vec<Application>> {
         let rows = sqlx::query(
-            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id, live_deployment_id, health_path, health_timeout_secs \
-             FROM applications ORDER BY created_at DESC LIMIT ?1",
+            "SELECT * FROM applications \
+             WHERE ?1 IS NULL OR project_id IN (SELECT value FROM json_each(?1)) \
+             ORDER BY created_at DESC LIMIT ?2",
         )
-        .bind(limit as i32)
+        .bind(json_ids(project_ids))
+        .bind(limit)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows.into_iter().map(application_from_row).collect())
     }
 
-    /// Recent applications with their project_id (for permission filtering).
-    pub async fn get_recent_applications_with_project_ids(
+    /// Totals for the dashboard, limited to `project_ids` (`None` means all projects).
+    pub async fn get_dashboard_counts(
         &self,
-        limit: u32,
-    ) -> AppResult<Vec<(Application, String)>> {
-        let rows = sqlx::query(
-            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id, live_deployment_id, health_path, health_timeout_secs \
-             FROM applications ORDER BY created_at DESC LIMIT ?1",
+        project_ids: Option<&[String]>,
+    ) -> AppResult<DashboardCounts> {
+        Ok(sqlx::query_as(
+            "WITH p AS (SELECT id FROM projects WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))), \
+                  a AS (SELECT id, status FROM applications WHERE project_id IN (SELECT id FROM p)) \
+             SELECT (SELECT COUNT(*) FROM p) AS project_count, \
+                    (SELECT COUNT(*) FROM application_environments WHERE application_id IN (SELECT id FROM a)) AS environment_count, \
+                    (SELECT COUNT(*) FROM a) AS application_count, \
+                    (SELECT COUNT(*) FROM a WHERE status = 'running') AS running_app_count, \
+                    (SELECT COUNT(*) FROM deployments WHERE application_id IN (SELECT id FROM a)) AS deployment_count",
         )
-        .bind(limit as i32)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        let out: Vec<(Application, String)> = rows
-            .into_iter()
-            .map(|row| {
-                let project_id = row.try_get::<String, _>("project_id").unwrap_or_default();
-                let app = application_from_row(row);
-                (app, project_id)
-            })
-            .collect();
-        Ok(out)
-    }
-
-    pub async fn get_dashboard_counts(&self) -> AppResult<(i64, i64, i64, i64, i64)> {
-        let project_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        let environment_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        let application_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        let running_app_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM applications WHERE status = 'running'")
-                .fetch_one(&self.pool)
-                .await
-                .map_err(Error::from)?;
-        let deployment_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        Ok((
-            project_count,
-            environment_count,
-            application_count,
-            running_app_count,
-            deployment_count,
-        ))
+        .bind(json_ids(project_ids))
+        .fetch_one(&self.pool)
+        .await?)
     }
 }

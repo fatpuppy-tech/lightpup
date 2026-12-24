@@ -1,6 +1,8 @@
 //! Deployments list and get API.
 
+use crate::api::auth::CurrentUser;
 use crate::api::error::error_response;
+use crate::api::permissions::{require_can_view_application, visible_project_ids};
 use crate::api::types::DashboardDeployment;
 use crate::AppState;
 use axum::{
@@ -29,9 +31,13 @@ pub fn routes() -> Router<AppState> {
 
 async fn list_deployments(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Path(app_id): Path<String>,
     Query(q): Query<ListDeploymentsQuery>,
 ) -> Response {
+    if let Err(resp) = require_can_view_application(&state, &current_user, &app_id).await {
+        return resp;
+    }
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
     let offset = q.offset.unwrap_or(0);
     match state
@@ -44,31 +50,38 @@ async fn list_deployments(
     }
 }
 
-async fn list_recent_deployments(State(state): State<AppState>) -> Response {
-    match state.db.get_recent_deployments_with_app(20).await {
+async fn list_recent_deployments(
+    State(state): State<AppState>,
+    current_user: CurrentUser,
+) -> Response {
+    let visible = visible_project_ids(&state, &current_user.id, &current_user.role).await;
+    match state
+        .db
+        .get_recent_deployments_with_app(visible.as_deref(), 20)
+        .await
+    {
         Ok(pairs) => {
-            let deploys: Vec<DashboardDeployment> = pairs
-                .into_iter()
-                .map(|(d, app_name, app_domain)| DashboardDeployment {
-                    id: d.id,
-                    application_id: d.application_id,
-                    application_name: app_name,
-                    application_domain: app_domain,
-                    version: d.version,
-                    status: d.status,
-                    started_at: d.started_at,
-                    finished_at: d.finished_at,
-                })
-                .collect();
+            let deploys: Vec<DashboardDeployment> =
+                pairs.into_iter().map(DashboardDeployment::from).collect();
             Json(deploys).into_response()
         }
         Err(e) => error_response(&e).into_response(),
     }
 }
 
-async fn get_deployment(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn get_deployment(
+    State(state): State<AppState>,
+    current_user: CurrentUser,
+    Path(id): Path<String>,
+) -> Response {
     match state.db.get_deployment(&id).await {
-        Ok(deploy) => Json(deploy).into_response(),
+        Ok(deploy) => {
+            match require_can_view_application(&state, &current_user, &deploy.application_id).await
+            {
+                Ok(()) => Json(deploy).into_response(),
+                Err(resp) => resp,
+            }
+        }
         Err(e) => error_response(&e).into_response(),
     }
 }

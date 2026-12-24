@@ -27,26 +27,16 @@ impl Database {
         status: &str,
         logs: Option<&str>,
     ) -> AppResult<()> {
-        let now = Utc::now().to_rfc3339();
-        if let Some(logs) = logs {
-            sqlx::query(
-                "UPDATE deployments SET status = ?1, logs = ?2, finished_at = ?3 WHERE id = ?4",
-            )
-            .bind(status)
-            .bind(logs)
-            .bind(&now)
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        } else {
-            sqlx::query("UPDATE deployments SET status = ?1 WHERE id = ?2")
-                .bind(status)
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(Error::from)?;
-        }
+        let finished_at = matches!(status, "success" | "failed").then(|| Utc::now().to_rfc3339());
+        sqlx::query(
+            "UPDATE deployments SET status = ?1, logs = COALESCE(?2, logs), finished_at = ?3 WHERE id = ?4",
+        )
+        .bind(status)
+        .bind(logs)
+        .bind(finished_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -85,9 +75,11 @@ impl Database {
         .ok_or_else(|| Error::NotFound(format!("Deployment {} not found", id)))
     }
 
-    /// Recent deployments with app name/domain for dashboard.
+    /// Recent deployments with app name/domain. `project_ids` limits the result to those
+    /// projects; `None` means all.
     pub async fn get_recent_deployments_with_app(
         &self,
+        project_ids: Option<&[String]>,
         limit: u32,
     ) -> AppResult<Vec<(Deployment, String, Option<String>)>> {
         #[derive(FromRow)]
@@ -105,8 +97,11 @@ impl Database {
 
         let rows = sqlx::query_as::<_, RecentDeploymentRow>(
             "SELECT d.id, d.application_id, d.version, d.status, d.logs, d.started_at, d.finished_at, a.name AS application_name, a.domain AS application_domain \
-             FROM deployments d JOIN applications a ON d.application_id = a.id ORDER BY d.started_at DESC LIMIT ?1",
+             FROM deployments d JOIN applications a ON d.application_id = a.id \
+             WHERE ?1 IS NULL OR a.project_id IN (SELECT value FROM json_each(?1)) \
+             ORDER BY d.started_at DESC LIMIT ?2",
         )
+        .bind(super::json_ids(project_ids))
         .bind(limit as i32)
         .fetch_all(&self.pool)
         .await

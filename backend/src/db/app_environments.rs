@@ -37,17 +37,19 @@ impl Database {
 
     pub async fn get_app_environment(
         &self,
+        application_id: &str,
         env_id: &str,
     ) -> AppResult<super::types::ApplicationEnvironment> {
         let row = sqlx::query_as::<_, (String, String, String, String, i32, String)>(
             "SELECT id, application_id, name, env_vars, is_default, created_at 
              FROM application_environments 
-             WHERE id = ?1",
+             WHERE id = ?1 AND application_id = ?2",
         )
         .bind(env_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .bind(application_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("Environment {} not found", env_id)))?;
 
         Ok(super::types::ApplicationEnvironment {
             id: row.0,

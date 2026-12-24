@@ -1,13 +1,14 @@
 use axum::{
     extract::{Path, State},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::api::error::ErrorResponse;
-use crate::AppState;
+use crate::api::auth::{require_admin, require_member, CurrentUser};
+use crate::api::error::{error_response, ErrorResponse};
+use crate::{AppResult, AppState, Database};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -23,64 +24,72 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-#[derive(Serialize, Deserialize, Default)]
-pub struct GithubSettings {
-    pub token: Option<String>,
-    pub webhook_secret: Option<String>,
-    pub server_url: Option<String>,
+#[derive(Serialize)]
+struct GithubSettings {
+    /// The token itself is never returned.
+    connected: bool,
+    server_url: Option<String>,
 }
 
-async fn github_settings(State(state): State<AppState>) -> impl IntoResponse {
-    let token = state.db.get_setting("github_token").await.ok().flatten();
-    let webhook_secret = state
-        .db
-        .get_setting("github_webhook_secret")
-        .await
-        .ok()
-        .flatten();
-    let server_url = state
-        .db
-        .get_setting("github_server_url")
-        .await
-        .ok()
-        .flatten();
+/// The webhook secret, created on first use.
+pub(crate) async fn webhook_secret(db: &Database) -> AppResult<String> {
+    if let Some(secret) = db.get_setting("github_webhook_secret").await? {
+        if !secret.is_empty() {
+            return Ok(secret);
+        }
+    }
+    let secret = uuid::Uuid::new_v4().to_string();
+    db.set_setting("github_webhook_secret", &secret).await?;
+    Ok(secret)
+}
 
-    // Generate webhook secret if not exists
-    let webhook_secret = if let Some(secret) = webhook_secret {
-        secret
-    } else {
-        let secret = uuid::Uuid::new_v4().to_string();
-        let _ = state.db.set_setting("github_webhook_secret", &secret).await;
-        secret
-    };
-
-    Json(GithubSettings {
-        token,
-        webhook_secret: Some(webhook_secret),
-        server_url,
+async fn load_settings(db: &Database) -> AppResult<GithubSettings> {
+    let token = db.get_setting("github_token").await?;
+    Ok(GithubSettings {
+        connected: token.is_some_and(|t| !t.is_empty()),
+        server_url: db.get_setting("github_server_url").await?,
     })
+}
+
+async fn github_settings(State(state): State<AppState>, _user: CurrentUser) -> Response {
+    match load_settings(&state.db).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(e) => error_response(&e).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
 pub struct UpdateGithubSettingsRequest {
+    /// Omit to keep the current token; an empty string disconnects.
     pub token: Option<String>,
     pub server_url: Option<String>,
 }
 
 async fn update_github_settings(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Json(payload): Json<UpdateGithubSettingsRequest>,
-) -> impl IntoResponse {
-    if let Some(token) = &payload.token {
-        if !token.is_empty() {
-            let _ = state.db.set_setting("github_token", token).await;
+) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
+    let result = async {
+        match payload.token.as_deref().map(str::trim) {
+            Some("") => state.db.delete_setting("github_token").await?,
+            Some(token) => state.db.set_setting("github_token", token).await?,
+            None => {}
         }
+        if let Some(url) = &payload.server_url {
+            let url = url.trim().trim_end_matches('/');
+            state.db.set_setting("github_server_url", url).await?;
+        }
+        load_settings(&state.db).await
     }
-    if let Some(url) = &payload.server_url {
-        let _ = state.db.set_setting("github_server_url", url).await;
+    .await;
+    match result {
+        Ok(settings) => Json(settings).into_response(),
+        Err(e) => error_response(&e).into_response(),
     }
-
-    github_settings(State(state)).await
 }
 
 #[derive(Deserialize, Serialize)]
@@ -101,12 +110,15 @@ struct GithubUserResponse {
     repos: Vec<GithubRepo>,
 }
 
-async fn github_repos(State(state): State<AppState>) -> impl IntoResponse {
+async fn github_repos(State(state): State<AppState>, current_user: CurrentUser) -> Response {
+    if let Err(resp) = require_member(&current_user) {
+        return resp;
+    }
     let token = match state.db.get_setting("github_token").await {
         Ok(Some(t)) if !t.is_empty() => t,
         _ => {
             return (
-                axum::http::StatusCode::UNAUTHORIZED,
+                axum::http::StatusCode::BAD_REQUEST,
                 Json(ErrorResponse::new("No GitHub token configured")),
             )
                 .into_response()
@@ -152,27 +164,26 @@ async fn github_repos(State(state): State<AppState>) -> impl IntoResponse {
     Json(GithubUserResponse { login: user, repos }).into_response()
 }
 
-async fn webhook_url(State(state): State<AppState>) -> impl IntoResponse {
-    let server_url = state
+async fn webhook_url(State(state): State<AppState>, current_user: CurrentUser) -> Response {
+    if let Err(resp) = require_admin(&current_user) {
+        return resp;
+    }
+    let secret = match webhook_secret(&state.db).await {
+        Ok(s) => s,
+        Err(e) => return error_response(&e).into_response(),
+    };
+    let url = state
         .db
         .get_setting("github_server_url")
         .await
         .ok()
-        .flatten();
-    let webhook_secret = state
-        .db
-        .get_setting("github_webhook_secret")
-        .await
-        .ok()
-        .flatten();
-
-    let url = server_url.unwrap_or_default();
-    let secret = webhook_secret.unwrap_or_default();
-
+        .flatten()
+        .unwrap_or_default();
     Json(serde_json::json!({
         "url": format!("{}/api/webhooks/github", url),
         "secret": secret
     }))
+    .into_response()
 }
 
 #[derive(Serialize)]
@@ -183,8 +194,12 @@ struct WebhookResponse {
 
 async fn create_webhook(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Path((owner, repo)): Path<(String, String)>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = require_member(&current_user) {
+        return resp;
+    }
     let token = match state.db.get_setting("github_token").await {
         Ok(Some(t)) if !t.is_empty() => t,
         _ => {
@@ -206,13 +221,10 @@ async fn create_webhook(
         .ok()
         .flatten()
         .unwrap_or_else(|| "http://localhost:3000".to_string());
-    let webhook_secret = state
-        .db
-        .get_setting("github_webhook_secret")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let webhook_secret = match webhook_secret(&state.db).await {
+        Ok(s) => s,
+        Err(e) => return error_response(&e).into_response(),
+    };
 
     let webhook_url = format!("{}/api/webhooks/github", server_url);
 
@@ -275,8 +287,12 @@ async fn create_webhook(
 
 async fn delete_webhook(
     State(state): State<AppState>,
+    current_user: CurrentUser,
     Path((owner, repo)): Path<(String, String)>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = require_member(&current_user) {
+        return resp;
+    }
     let token = match state.db.get_setting("github_token").await {
         Ok(Some(t)) if !t.is_empty() => t,
         _ => {
@@ -325,7 +341,7 @@ async fn delete_webhook(
     for hook in hooks {
         if let Some(config) = hook.get("config") {
             if let Some(url) = config.get("url").and_then(|v| v.as_str()) {
-                if url.contains("/api/webhooks/github") {
+                if url == webhook_url {
                     found_hook_id = hook.get("id").and_then(|v| v.as_i64());
                     break;
                 }

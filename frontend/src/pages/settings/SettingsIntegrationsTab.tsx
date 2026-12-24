@@ -5,8 +5,7 @@ import { Button } from '../../components/atoms/Button'
 import { api } from '../../lib/api'
 
 type GithubSettings = {
-  token: string | null
-  webhook_secret: string | null
+  connected: boolean
   server_url: string | null
 }
 
@@ -24,7 +23,9 @@ function authBase(): string {
 
 export function SettingsIntegrationsTab() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const [settings, setSettings] = useState<GithubSettings>({ token: null, webhook_secret: null, server_url: null })
+  const [settings, setSettings] = useState<GithubSettings>({ connected: false, server_url: null })
+  const [token, setToken] = useState('')
+  const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [webhookUrl, setWebhookUrl] = useState<WebhookUrl | null>(null)
@@ -60,7 +61,7 @@ export function SettingsIntegrationsTab() {
         setWebhookUrl(url)
       }
     } catch (e) {
-      console.error('Failed to fetch GitHub settings:', e)
+      setError(e instanceof Error ? e.message : 'Failed to load GitHub settings')
     } finally {
       setLoading(false)
     }
@@ -68,17 +69,19 @@ export function SettingsIntegrationsTab() {
 
   async function saveSettings() {
     setSaving(true)
+    setError(null)
     try {
       await api('/api/settings/github', {
         method: 'PUT',
         body: JSON.stringify({
-          token: settings.token || null,
-          server_url: settings.server_url || null,
+          token: token.trim() || undefined,
+          server_url: settings.server_url ?? '',
         }),
       })
+      setToken('')
       await fetchSettings()
     } catch (e) {
-      console.error('Failed to save GitHub settings:', e)
+      setError(e instanceof Error ? e.message : 'Failed to save GitHub settings')
     } finally {
       setSaving(false)
     }
@@ -86,20 +89,21 @@ export function SettingsIntegrationsTab() {
 
   async function disconnectGithub() {
     setSaving(true)
+    setError(null)
     try {
       await api('/api/settings/github', {
         method: 'PUT',
-        body: JSON.stringify({ token: null }),
+        body: JSON.stringify({ token: '' }),
       })
       await fetchSettings()
     } catch (e) {
-      console.error('Failed to disconnect GitHub:', e)
+      setError(e instanceof Error ? e.message : 'Failed to disconnect GitHub')
     } finally {
       setSaving(false)
     }
   }
 
-  const isConnected = !!(settings?.token)
+  const isConnected = settings.connected
   const githubError = githubParam === 'error'
   const githubSuccess = githubParam === 'connected'
   const authStartUrl = `${authBase()}/auth/github/start`
@@ -146,9 +150,10 @@ export function SettingsIntegrationsTab() {
             <div className="relative">
               <input
                 type={showToken ? 'text' : 'password'}
-                value={settings?.token || ''}
-                onChange={(e) => setSettings(s => ({ ...s, token: e.target.value }))}
-                placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder={isConnected ? 'Saved — enter a new token to replace it' : 'ghp_xxxxxxxxxxxxxxxxxxxx'}
+                autoComplete="off"
                 className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 pr-10 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
               />
               <button
@@ -188,8 +193,8 @@ export function SettingsIntegrationsTab() {
             </label>
             <input
               type="text"
-              value={settings?.server_url || ''}
-              onChange={(e) => setSettings(s => s ? { ...s, server_url: e.target.value } : null)}
+              value={settings.server_url ?? ''}
+              onChange={(e) => setSettings(s => ({ ...s, server_url: e.target.value }))}
               placeholder="https://your-server.com"
               className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
             />
@@ -218,6 +223,7 @@ export function SettingsIntegrationsTab() {
           )}
         </div>
 
+        {error && <p className="mt-4 text-xs text-rose-400">{error}</p>}
         <div className="mt-4 flex gap-2">
           <Button onClick={saveSettings} disabled={saving}>
             {saving ? 'Saving...' : 'Save Settings'}
