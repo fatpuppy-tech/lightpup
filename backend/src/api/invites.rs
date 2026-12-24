@@ -14,11 +14,6 @@ use axum::{
 };
 use uuid::Uuid;
 
-/// Base URL for the UI (e.g. https://app.example.com or http://localhost:5173). Used to build invite links.
-fn app_base_url() -> String {
-    std::env::var("LIGHTPUP_APP_URL").unwrap_or_else(|_| "http://localhost:5173".to_string())
-}
-
 pub fn public_routes() -> Router<AppState> {
     Router::new()
         .route("/api/invite/:token", get(get_invite))
@@ -84,8 +79,7 @@ async fn create_invite(
     {
         return error_response(&e).into_response();
     }
-    let base = app_base_url();
-    let invite_link = format!("{}/#/invite?token={}", base.trim_end_matches('/'), token);
+    let invite_link = format!("{}/#/invite?token={}", state.config.app_url, token);
     let expires_at =
         (chrono::Utc::now() + chrono::Duration::days(expires_in_days as i64)).to_rfc3339();
     #[derive(serde::Serialize)]

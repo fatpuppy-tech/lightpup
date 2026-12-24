@@ -21,7 +21,14 @@ mod settings;
 mod types;
 mod user_permissions;
 
-use sqlx::sqlite::SqlitePool;
+use std::path::Path;
+
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqliteSynchronous,
+};
+use sqlx::{ConnectOptions, Connection};
+
+use crate::{AppResult, Error};
 
 pub use env_vars::EnvVar;
 pub use types::{
@@ -35,7 +42,43 @@ pub struct Database {
     pub pool: SqlitePool,
 }
 
+/// Compiled into the binary, so a deployed LightPup does not need the source tree.
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
 impl Database {
+    /// Open (creating if missing) the database file and apply pending migrations.
+    pub async fn connect(path: &Path) -> AppResult<Self> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
+        Self::migrate(&options).await?;
+        Ok(Self::new(SqlitePool::connect_with(options).await?))
+    }
+
+    /// Migrations run on a dedicated connection with foreign keys off. SQLite can only change
+    /// some columns by rebuilding a table, and `DROP TABLE` with foreign keys on would
+    /// cascade-delete every row that references it.
+    async fn migrate(options: &SqliteConnectOptions) -> AppResult<()> {
+        let mut conn: SqliteConnection = options.clone().foreign_keys(false).connect().await?;
+        MIGRATIONS
+            .run(&mut conn)
+            .await
+            .map_err(|e| Error::Internal(format!("Database migration failed: {e}")))?;
+        let violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut conn)
+            .await?;
+        if !violations.is_empty() {
+            tracing::warn!(
+                "Database contains {} row(s) that reference missing records",
+                violations.len()
+            );
+        }
+        conn.close().await?;
+        Ok(())
+    }
+
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }

@@ -31,14 +31,10 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn instance_info(State(state): State<AppState>) -> Response {
-    let data_dir = directories::ProjectDirs::from("com", "lightpup", "lightpup")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| std::env::current_dir().unwrap().join("data"));
-
     let info = InstanceInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         docker_available: state.docker.as_ref().is_some(),
-        data_dir: data_dir.display().to_string(),
+        data_dir: state.config.data_dir.display().to_string(),
     };
 
     Json(info).into_response()
