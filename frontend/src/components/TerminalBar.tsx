@@ -14,10 +14,8 @@ export function TerminalBar() {
     api<Server[]>('/api/servers')
       .then((list) => {
         setServers(list)
-        if (list.length > 0 && !selectedId) {
-          const active = list.find((s) => s.is_active) ?? list[0]
-          setSelectedId(active.id)
-        }
+        const active = list.find((s) => s.is_active) ?? list[0]
+        setSelectedId((current) => current || (active?.id ?? ''))
       })
       .catch(() => setServers([]))
   }, [])

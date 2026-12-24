@@ -5,6 +5,7 @@ import { Label } from '../components/atoms/Label'
 import { Input } from '../components/atoms/Input'
 import { Button } from '../components/atoms/Button'
 import { api, type Project, type Server, type Application } from '../lib/api'
+import { useToast } from '../contexts/ToastContext'
 import { AppPresetSelector } from '../components/molecules/AppPresetSelector'
 import { BuildSourceSelector } from '../components/molecules/BuildSourceSelector'
 import type { AppPreset } from '../lib/appPresets'
@@ -31,6 +32,7 @@ export function OnboardingPage() {
   const navigate = useNavigate()
   const [step, setStep] = useState<Step>('server')
   const [saving, setSaving] = useState(false)
+  const { toast } = useToast()
 
   const [serverName, setServerName] = useState('local-docker')
   const [serverAddress, setServerAddress] = useState('localhost')
@@ -42,7 +44,6 @@ export function OnboardingPage() {
 
   const [projectName, setProjectName] = useState('')
   const [projectDescription, setProjectDescription] = useState('')
-  const [environmentName, setEnvironmentName] = useState('production')
 
   const [appName, setAppName] = useState('')
   const [appContainerName, setAppContainerName] = useState('')
@@ -57,7 +58,6 @@ export function OnboardingPage() {
 
   const [createdServer, setCreatedServer] = useState<Server | null>(null)
   const [createdProject, setCreatedProject] = useState<Project | null>(null)
-  const [createdEnvironmentId, setCreatedEnvironmentId] = useState<string | null>(null)
   const [createdApp, setCreatedApp] = useState<Application | null>(null)
 
   const isLocalhost = serverType === 'localhost'
@@ -87,13 +87,15 @@ export function OnboardingPage() {
       })
       setCreatedServer(server)
       setStep('project')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Something went wrong', 'error')
     } finally {
       setSaving(false)
     }
   }
 
   async function saveProject() {
-    if (!projectName || !environmentName) return
+    if (!projectName) return
     setSaving(true)
     try {
       const project = await api<Project>('/api/projects', {
@@ -101,33 +103,29 @@ export function OnboardingPage() {
         body: JSON.stringify({ name: projectName, description: projectDescription }),
       })
       setCreatedProject(project)
-
-      const env = await api<{ id: string }>(`/api/projects/${project.id}/environments`, {
-        method: 'POST',
-        body: JSON.stringify({ name: environmentName, is_production: true }),
-      })
-      setCreatedEnvironmentId(env.id)
       setStep('application')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Something went wrong', 'error')
     } finally {
       setSaving(false)
     }
   }
 
   async function saveApplication() {
-    if (!appName || !createdEnvironmentId) return
+    if (!appName || !createdProject) return
     
     const imageToUse = buildSource === 'docker' ? appImage : appImage || `lightpup-${appName}`
     
     setSaving(true)
     try {
-      const app = await api<Application>(`/api/environments/${createdEnvironmentId}/applications`, {
+      const app = await api<Application>(`/api/projects/${createdProject.id}/applications`, {
         method: 'POST',
         body: JSON.stringify({
           name: appName,
           image: imageToUse,
           port: parseInt(appPort) || 80,
           domain: appDomain || null,
-          build_type: buildSource === 'github' ? 'docker' : 'docker',
+          build_type: buildSource === 'github' ? 'docker' : 'static',
           server_id: createdServer?.id,
           repo_url: buildSource === 'github' ? repoUrl : null,
           repo_branch: buildSource === 'github' ? repoBranch : null,
@@ -136,6 +134,8 @@ export function OnboardingPage() {
       })
       setCreatedApp(app)
       setStep('done')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Something went wrong', 'error')
     } finally {
       setSaving(false)
     }
@@ -308,15 +308,9 @@ export function OnboardingPage() {
                     <Label>Description (optional)</Label>
                     <Input value={projectDescription} onChange={(e) => setProjectDescription(e.target.value)} placeholder="What is this project about?" />
                   </div>
-                  <div className="space-y-1">
-                    <Label>Environment</Label>
-                    <Input value={environmentName} onChange={(e) => setEnvironmentName(e.target.value)} placeholder="production" />
-                    <p className="text-xs text-zinc-500">Production, staging, development - whatever fits your workflow</p>
-                  </div>
-
                   <div className="flex justify-between pt-2">
                     <Button variant="secondary" onClick={() => setStep('server')}>Back</Button>
-                    <Button onClick={saveProject} disabled={saving || !projectName || !environmentName}>
+                    <Button onClick={saveProject} disabled={saving || !projectName}>
                       Continue <ArrowRightIcon className="w-4 h-4 ml-2" />
                     </Button>
                   </div>
@@ -427,10 +421,6 @@ export function OnboardingPage() {
                     <div className="flex justify-between py-2 border-b border-zinc-800">
                       <span className="text-zinc-500">Project</span>
                       <span className="text-zinc-100">{createdProject?.name}</span>
-                    </div>
-                    <div className="flex justify-between py-2 border-b border-zinc-800">
-                      <span className="text-zinc-500">Environment</span>
-                      <span className="text-zinc-100">{environmentName}</span>
                     </div>
                     <div className="flex justify-between py-2">
                       <span className="text-zinc-500">Application</span>

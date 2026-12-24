@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { Card } from '../components/atoms/Card'
 import { Badge } from '../components/atoms/Badge'
@@ -195,10 +195,7 @@ export function ApplicationDetailPage() {
     }
   }
 
-  const latestDeployment = useMemo(
-    () => (deploys.length > 0 ? deploys[0] : null),
-    [deploys],
-  )
+  const latestDeployment = deploys[0] ?? null
 
   return (
     <div className="flex-1 min-h-screen bg-zinc-950 flex flex-col">

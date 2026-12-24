@@ -17,8 +17,7 @@ type GithubRepo = {
 }
 
 type GithubSettings = {
-  token: string | null
-  webhook_secret: string | null
+  connected: boolean
   server_url: string | null
 }
 
@@ -79,7 +78,6 @@ export function ApplicationForm({
   // GitHub integration state
   const [githubSettings, setGithubSettings] = useState<GithubSettings | null>(null)
   const [githubRepos, setGithubRepos] = useState<GithubRepo[]>([])
-  const [githubLoading, setGithubLoading] = useState(false)
   const [repoSearch, setRepoSearch] = useState('')
   const [creatingWebhook, setCreatingWebhook] = useState(false)
 
@@ -92,7 +90,7 @@ export function ApplicationForm({
     try {
       const settings = await api<GithubSettings>('/api/settings/github')
       setGithubSettings(settings)
-      if (settings.token) {
+      if (settings.connected) {
         const repos = await api<{ login: string; repos: GithubRepo[] }>('/api/github/repos')
         setGithubRepos(repos.repos || [])
       }
@@ -206,7 +204,7 @@ export function ApplicationForm({
     }
   }
 
-  const isGithubConnected = !!(githubSettings?.token)
+  const isGithubConnected = githubSettings?.connected ?? false
   const filteredRepos = githubRepos.filter(repo =>
     repo.name.toLowerCase().includes(repoSearch.toLowerCase()) ||
     repo.full_name.toLowerCase().includes(repoSearch.toLowerCase())

@@ -23,10 +23,7 @@ import {
   runServerCommand,
 } from '../lib/api'
 import { loadJson, saveJson } from '../lib/storage'
-import { terminalTheme } from '../lib/terminalTheme'
-import { Terminal } from 'xterm'
-import { FitAddon } from 'xterm-addon-fit'
-import 'xterm/css/xterm.css'
+import { useServerTerminal } from '../hooks/useServerTerminal'
 
 type TabKey = 'general' | 'deployments' | 'maintenance' | 'proxy' | 'terminal' | 'danger'
 
@@ -76,7 +73,6 @@ export function ServerDetailPage() {
   const [deleting, setDeleting] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const terminalContainerRef = useRef<HTMLDivElement | null>(null)
-  const [terminalReady, setTerminalReady] = useState(false)
   const { user } = useAuth()
   const { toast } = useToast()
   const editable = canManageServers(user)
@@ -112,8 +108,6 @@ export function ServerDetailPage() {
       setUiConfig(mergeUiConfig(stored))
     })
   }, [serverId])
-
-  if (!serverId) return null
 
   const isLocalhost = address.toLowerCase() === 'localhost' || address === '127.0.0.1'
 
@@ -216,83 +210,12 @@ export function ServerDetailPage() {
     }
   }
 
-  useEffect(() => {
-    if (tab !== 'terminal' || !serverId || !server) return
+  const terminalReady = useServerTerminal(
+    terminalContainerRef,
+    tab === 'terminal' && server ? server.id : null
+  )
 
-    const container = terminalContainerRef.current
-    if (!container) return
-    const term = new Terminal({
-      fontFamily: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-      fontSize: 13,
-      theme: { ...terminalTheme },
-      cursorBlink: true,
-      scrollback: 2000,
-    })
-    const fitAddon = new FitAddon()
-    term.loadAddon(fitAddon)
-    term.open(container)
-    fitAddon.fit()
-    setTerminalReady(true)
-
-    function sendResize() {
-      if (socket.readyState === WebSocket.OPEN && term.rows > 0 && term.cols > 0) {
-        socket.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }))
-      }
-    }
-
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    // In dev, the frontend runs on 5173 and the backend on 3000.
-    // Connect directly to the backend for WebSocket traffic.
-    const host =
-      window.location.port === '5173'
-        ? 'localhost:3000'
-        : window.location.host
-    const wsUrl = `${proto}://${host}/api/servers/${serverId}/terminal/ws`
-    const socket = new WebSocket(wsUrl)
-
-    socket.binaryType = 'arraybuffer'
-
-    socket.addEventListener('open', () => {
-      term.focus()
-      sendResize()
-    })
-
-    socket.addEventListener('message', (event) => {
-      if (event.data instanceof ArrayBuffer) {
-        const text = new TextDecoder().decode(new Uint8Array(event.data))
-        term.write(text)
-      } else if (typeof event.data === 'string') {
-        term.write(event.data)
-      }
-    })
-
-    socket.addEventListener('close', () => {
-      term.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n')
-    })
-
-    const onData = term.onData((data) => {
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.send(data)
-      }
-    })
-
-    const handleResize = () => {
-      fitAddon.fit()
-      sendResize()
-    }
-
-    window.addEventListener('resize', handleResize)
-
-    return () => {
-      setTerminalReady(false)
-      window.removeEventListener('resize', handleResize)
-      onData.dispose()
-      term.dispose()
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close()
-      }
-    }
-  }, [tab, serverId, server])
+  if (!serverId) return null
 
   return (
     <div className="flex-1 min-h-screen bg-zinc-950 flex flex-col">

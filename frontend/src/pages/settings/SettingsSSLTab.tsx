@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Card } from '../../components/atoms/Card'
 import { Button } from '../../components/atoms/Button'
 import { Input } from '../../components/atoms/Input'
@@ -18,6 +18,10 @@ type CertificateInfo = {
   is_ssl: boolean
 }
 
+function errMessage(e: unknown): string {
+  return e instanceof Error ? e.message : 'Something went wrong'
+}
+
 export function SettingsSSLTab() {
   const { toast } = useToast()
   const [list, setList] = useState<CertListItem[]>([])
@@ -32,7 +36,7 @@ export function SettingsSSLTab() {
   const [deleteDomain, setDeleteDomain] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  async function fetchList() {
+  const fetchList = useCallback(async () => {
     try {
       const data = await api<CertListItem[]>('/api/ssl/list')
       setList(Array.isArray(data) ? data : [])
@@ -43,11 +47,11 @@ export function SettingsSSLTab() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [toast])
 
   useEffect(() => {
     fetchList()
-  }, [])
+  }, [fetchList])
 
   async function handleProvision() {
     const domain = provisionDomain.trim()
@@ -126,10 +130,6 @@ export function SettingsSSLTab() {
     } finally {
       setDeleting(false)
     }
-  }
-
-  function errMessage(e: unknown): string {
-    return e instanceof Error ? e.message : 'Something went wrong'
   }
 
   return (

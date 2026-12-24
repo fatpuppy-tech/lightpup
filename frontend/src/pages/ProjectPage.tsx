@@ -15,39 +15,7 @@ import type {
 } from '../lib/api'
 import { useAuth } from '../contexts/AuthContext'
 import { api, canEdit, formatDateTime, statusToBadgeVariant } from '../lib/api'
-
-function githubRepoFromUrl(
-  repoUrl?: string | null
-): { label: string; href: string } | null {
-  if (!repoUrl) return null
-  const trimmed = repoUrl.trim()
-  if (!trimmed.includes('github.com')) return null
-
-  let cleaned = trimmed.replace(/\.git$/i, '')
-
-  if (cleaned.startsWith('git@github.com:')) {
-    const path = cleaned.split(':')[1] ?? ''
-    const parts = path.replace(/\/+$/, '').split('/')
-    if (parts.length >= 2) {
-      const label = `${parts[0]}/${parts[1]}`
-      return { label, href: `https://github.com/${label}` }
-    }
-    return null
-  }
-
-  try {
-    const url = new URL(cleaned)
-    const parts = url.pathname.replace(/^\/|\/$/g, '').split('/')
-    if (url.hostname.endsWith('github.com') && parts.length >= 2) {
-      const label = `${parts[0]}/${parts[1]}`
-      return { label, href: `https://github.com/${label}` }
-    }
-  } catch {
-    // ignore invalid URLs
-  }
-
-  return null
-}
+import { githubRepoFromUrl } from '../lib/github'
 
 export function ProjectPage() {
   const { projectId } = useParams()

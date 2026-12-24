@@ -100,7 +100,6 @@ export type Server = {
   address: string
   ssh_user?: string | null
   ssh_key_path?: string | null
-  ssh_key_content?: string | null
   is_active: boolean
   created_at: string
 }

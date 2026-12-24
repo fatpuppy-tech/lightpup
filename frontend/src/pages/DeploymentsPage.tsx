@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { Button } from '../components/atoms/Button'
 import { Card } from '../components/atoms/Card'
 import { Skeleton } from '../components/atoms/Skeleton'
@@ -16,7 +16,6 @@ type StatusFilter = 'all' | 'success' | 'failed' | 'pending' | 'running'
 
 export function DeploymentsPage() {
   const { appId } = useParams()
-  const navigate = useNavigate()
   const [app, setApp] = useState<Application | null>(null)
   const [deploys, setDeploys] = useState<Deployment[]>([])
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')

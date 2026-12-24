@@ -21,7 +21,7 @@ export function ServersPage() {
     () => api<Server[]>('/api/servers'),
     []
   )
-  const servers = data ?? []
+  const servers = useMemo(() => data ?? [], [data])
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return servers

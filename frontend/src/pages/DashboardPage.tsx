@@ -12,47 +12,12 @@ import { ProjectCard } from '../components/molecules/ProjectCard'
 import { ServerCard } from '../components/molecules/ServerCard'
 import type { Application, DashboardSummary, Project, Server } from '../lib/api'
 import { api, formatDateTime, statusToBadgeVariant } from '../lib/api'
+import { githubRepoFromUrl } from '../lib/github'
 
 type InstanceInfo = {
   version: string
   docker_available: boolean
   data_dir: string
-}
-
-function githubRepoFromUrl(
-  repoUrl?: string | null
-): { label: string; href: string } | null {
-  if (!repoUrl) return null
-  const trimmed = repoUrl.trim()
-  if (!trimmed.includes('github.com')) return null
-
-  // Normalize and strip .git suffix
-  const cleaned = trimmed.replace(/\.git$/i, '')
-
-  // SSH form: git@github.com:org/repo
-  if (cleaned.startsWith('git@github.com:')) {
-    const path = cleaned.split(':')[1] ?? ''
-    const parts = path.replace(/\/+$/, '').split('/')
-    if (parts.length >= 2) {
-      const label = `${parts[0]}/${parts[1]}`
-      return { label, href: `https://github.com/${label}` }
-    }
-    return null
-  }
-
-  // HTTPS form: https://github.com/org/repo
-  try {
-    const url = new URL(cleaned)
-    const parts = url.pathname.replace(/^\/|\/$/g, '').split('/')
-    if (url.hostname.endsWith('github.com') && parts.length >= 2) {
-      const label = `${parts[0]}/${parts[1]}`
-      return { label, href: `https://github.com/${label}` }
-    }
-  } catch {
-    // Fall through – not a standard URL, ignore
-  }
-
-  return null
 }
 
 export function DashboardPage() {
@@ -103,7 +68,7 @@ export function DashboardPage() {
       <PageMain className="space-y-6">
         {loading || (!summary && !error) ? (
           <DashboardSkeleton />
-        ) : error ? (
+        ) : error || !summary ? (
           <div className="py-10 text-center space-y-3">
             <p className="text-sm text-red-400">{error}</p>
             <Button variant="outline" size="sm" onClick={fetchDashboard}>

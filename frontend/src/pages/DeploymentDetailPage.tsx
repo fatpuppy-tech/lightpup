@@ -84,9 +84,9 @@ export function DeploymentDetailPage() {
       <PageMain className="max-w-4xl space-y-4">
         {loading && !deployment && !error ? (
           <div className="py-10 text-sm text-zinc-500">Loading deployment…</div>
-        ) : error ? (
+        ) : error || !deployment ? (
           <div className="py-10 text-center space-y-3">
-            <p className="text-sm text-red-400">{error}</p>
+            <p className="text-sm text-red-400">{error ?? 'Deployment not found.'}</p>
             <Button variant="outline" size="sm" onClick={() => setRetryCount((c) => c + 1)}>
               Retry
             </Button>

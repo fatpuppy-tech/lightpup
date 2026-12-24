@@ -11,7 +11,7 @@ import { createInvite, createUser, listUsers, isAdmin } from '../../lib/api'
 
 export function SettingsUsersTab() {
   const { user } = useAuth()
-  const toast = useToast()
+  const { toast } = useToast()
   const [users, setUsers] = useState<UserInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [username, setUsername] = useState('')

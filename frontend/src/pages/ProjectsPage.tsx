@@ -21,7 +21,7 @@ export function ProjectsPage() {
     () => api<Project[]>('/api/projects'),
     []
   )
-  const projects = data ?? []
+  const projects = useMemo(() => data ?? [], [data])
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return projects

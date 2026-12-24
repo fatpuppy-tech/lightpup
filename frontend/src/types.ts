@@ -1,1 +1,1 @@
-export type ReactComponent<P = {}> = (props: P) => React.ReactElement | null
+export type ReactComponent<P = object> = (props: P) => React.ReactElement | null
