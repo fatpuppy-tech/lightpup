@@ -96,7 +96,7 @@ impl Database {
         Ok(())
     }
 
-    /// Collect all env vars for a deployment: project env first, then application env (app overrides).
+    /// Collect all env vars for a deployment: project env first, then app env, then app_environment vars.
     pub async fn get_deploy_env(&self, application_id: &str) -> AppResult<Vec<String>> {
         let project_id = match self.get_project_id_for_application(application_id).await? {
             Some(p) => p,
@@ -104,12 +104,25 @@ impl Database {
         };
         let project_vars = self.list_project_env(&project_id).await?;
         let app_vars = self.list_application_env(application_id).await?;
+        
+        let app_envs = self.list_app_environments(application_id).await?;
+        let default_app_env = app_envs.iter().find(|e| e.is_default);
+        
         let mut by_key: std::collections::HashMap<String, String> = project_vars
             .into_iter()
             .map(|e| (e.key, e.value))
             .collect();
         for e in app_vars {
             by_key.insert(e.key, e.value);
+        }
+        if let Some(env) = default_app_env {
+            if let Ok(vars) = serde_json::from_str::<serde_json::Value>(&env.env_vars) {
+                if let Some(obj) = vars.as_object() {
+                    for (k, v) in obj {
+                        by_key.insert(k.clone(), v.as_str().unwrap_or("").to_string());
+                    }
+                }
+            }
         }
         Ok(by_key
             .into_iter()

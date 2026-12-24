@@ -12,7 +12,6 @@ import { useToast } from '../contexts/ToastContext'
 import type {
   Application,
   Deployment,
-  Environment,
   EnvVarItem,
   Project,
   ScheduledJob,
@@ -22,7 +21,6 @@ import {
   canEdit,
   deleteApplicationEnv,
   formatDateTime,
-  getEnvironment,
   listApplicationEnv,
   setApplicationEnv,
   statusToBadgeVariant,
@@ -35,7 +33,6 @@ export function ApplicationDetailPage() {
   const { appId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const [app, setApp] = useState<Application | null>(null)
-  const [env, setEnv] = useState<Environment | null>(null)
   const [project, setProject] = useState<Project | null>(null)
   const [deploys, setDeploys] = useState<Deployment[]>([])
   const [selectedLogs, setSelectedLogs] = useState<string | null>(null)
@@ -79,7 +76,6 @@ export function ApplicationDetailPage() {
     let cancelled = false
     setLoading(true)
     setError(null)
-    setEnv(null)
     setProject(null)
     ;(async () => {
       try {
@@ -90,10 +86,7 @@ export function ApplicationDetailPage() {
         if (cancelled) return
         setApp(appRes)
         setDeploys(deployRes)
-        const envRes = await getEnvironment(appRes.environment_id)
-        if (cancelled) return
-        setEnv(envRes)
-        const projRes = await api<Project>(`/api/projects/${envRes.project_id}`)
+        const projRes = await api<Project>(`/api/projects/${appRes.project_id}`)
         if (cancelled) return
         setProject(projRes)
       } catch (err) {
@@ -224,9 +217,6 @@ export function ApplicationDetailPage() {
             { label: 'Projects', href: '/projects' },
             ...(project
               ? [{ label: project.name, href: `/projects/${project.id}` }]
-              : []),
-            ...(env
-              ? [{ label: env.name, href: `/environments/${env.id}` }]
               : []),
             { label: app?.name ?? 'Application' },
           ]}

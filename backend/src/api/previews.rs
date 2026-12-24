@@ -155,6 +155,7 @@ async fn run_preview_build(
             host_port,
             container_port,
             &deploy_env,
+            &mut logs,
         )
         .await
     {

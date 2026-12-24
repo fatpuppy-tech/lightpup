@@ -3,6 +3,7 @@
 //! This module intentionally stays small; functionality is split into focused
 //! submodules (queries + shared row mapping + public domain types).
 
+mod app_environments;
 mod applications;
 mod auth;
 mod dashboard;
@@ -24,8 +25,8 @@ use sqlx::sqlite::SqlitePool;
 
 pub use env_vars::EnvVar;
 pub use types::{
-    Application, Deployment, Environment, Node, PreviewEnvironment, Project, ProxyAppRow,
-    ScheduledJob, User,
+    Application, ApplicationEnvironment, Deployment, Environment, Node, PreviewEnvironment,
+    Project, ProxyAppRow, ScheduledJob, User,
 };
 
 /// Primary entry point for DB access. All query methods are implemented across

@@ -6,6 +6,7 @@ export type AppPreset = {
   description: string
   longDescription?: string
   category: AppCategory
+  db_preset_id?: string
 }
 
 export type AppCategory = 'database' | 'monitoring' | 'proxy' | 'storage' | 'media' | 'home' | 'cms' | 'security' | 'devops' | 'communication' | 'games' | 'other'
@@ -160,7 +161,7 @@ export const APP_PRESETS: AppPreset[] = [
 
   // CMS
   { id: 'wordpress', name: 'WordPress', image: 'wordpress:latest', defaultPort: 80, description: 'CMS platform', category: 'cms' },
-  { id: 'ghost', name: 'Ghost', image: 'ghost:5-alpine', defaultPort: 2368, description: 'Publishing platform', category: 'cms' },
+  { id: 'ghost', name: 'Ghost', image: 'ghost:5-alpine', defaultPort: 2368, description: 'Publishing platform', category: 'cms', db_preset_id: 'mysql' },
   { id: 'strapi', name: 'Strapi', image: 'strapi/strapi:latest', defaultPort: 1337, description: 'Headless CMS', category: 'cms' },
   { id: 'directus', name: 'Directus', image: 'directus/directus:latest', defaultPort: 8055, description: 'Headless CMS', category: 'cms' },
   { id: 'joomla', name: 'Joomla', image: 'joomla:3-apache', defaultPort: 80, description: 'CMS platform', category: 'cms' },

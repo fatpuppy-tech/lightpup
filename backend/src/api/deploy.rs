@@ -203,12 +203,24 @@ async fn release_application(
                 .into_response();
         }
     }
-    let sanitized = deployment
-        .version
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>();
-    let image_tag = format!("lightpup-{}:{}", app.id, sanitized);
+    let image_tag = if app.repo_url.is_some() {
+        let sanitized = deployment
+            .version
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>();
+        format!("lightpup-{}:{}", app.id, sanitized)
+    } else {
+        let image = &app.image;
+        let version = &deployment.version;
+        if image.contains(':') {
+            image.clone()
+        } else if version.is_empty() || version == "latest" {
+            format!("{}:latest", image)
+        } else {
+            format!("{}:{}", image, version)
+        }
+    };
     if state.docker.is_none() {
         return (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -293,6 +305,7 @@ async fn run_local_blue_green(
             staging_port,
             container_port,
             &deploy_env,
+            logs,
         )
         .await
     {
@@ -358,7 +371,14 @@ async fn run_deployment_impl(
             }
         }
     } else {
-        format!("{}:{}", app.image, version)
+        let image = &app.image;
+        if image.contains(':') {
+            image.clone()
+        } else if version.is_empty() || version == "latest" {
+            format!("{}:latest", image)
+        } else {
+            format!("{}:{}", image, version)
+        }
     };
 
     // Resolve target server: app's assigned node_id, or first active node, or local.

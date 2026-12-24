@@ -89,7 +89,7 @@ pub(crate) fn application_from_row(row: SqliteRow) -> Application {
         .unwrap_or_else(|_| "primary".to_string());
     Application {
         id: row.get("id"),
-        environment_id: row.get("environment_id"),
+        project_id: row.get("project_id"),
         name: row.get("name"),
         domain: row.get("domain"),
         image: row.get("image"),

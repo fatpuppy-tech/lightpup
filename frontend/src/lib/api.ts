@@ -13,12 +13,12 @@ export type Environment = {
 
 export type Application = {
   id: string
-  environment_id: string
+  project_id: string
   name: string
   domain?: string | null
   image: string
   port: number
-  port_staging: number
+  port_staging?: number
   live_slot: string
   status: string
   build_type: 'static' | 'docker' | 'docker_compose' | 'railpack'
@@ -33,6 +33,15 @@ export type Application = {
   live_deployment_id?: string | null
   health_path?: string | null
   health_timeout_secs?: number | null
+}
+
+export type ApplicationEnvironment = {
+  id: string
+  application_id: string
+  name: string
+  env_vars: string
+  is_default: boolean
+  created_at: string
 }
 
 export type Deployment = {
@@ -432,6 +441,60 @@ export async function deleteApplicationEnv(
   await api(`/api/applications/${applicationId}/env/${encodeURIComponent(key)}`, {
     method: 'DELETE',
   })
+}
+
+export async function listAppEnvironments(applicationId: string): Promise<ApplicationEnvironment[]> {
+  return api<ApplicationEnvironment[]>(`/api/applications/${applicationId}/environments`)
+}
+
+export async function getAppEnvironment(
+  applicationId: string,
+  envId: string
+): Promise<ApplicationEnvironment> {
+  return api<ApplicationEnvironment>(`/api/applications/${applicationId}/environments/${envId}`)
+}
+
+export async function createAppEnvironment(
+  applicationId: string,
+  params: { name: string; env_vars?: string }
+): Promise<ApplicationEnvironment> {
+  return api<ApplicationEnvironment>(`/api/applications/${applicationId}/environments`, {
+    method: 'POST',
+    body: JSON.stringify(params),
+  })
+}
+
+export async function updateAppEnvironment(
+  applicationId: string,
+  envId: string,
+  params: { name?: string; env_vars?: string }
+): Promise<ApplicationEnvironment> {
+  return api<ApplicationEnvironment>(
+    `/api/applications/${applicationId}/environments/${envId}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(params),
+    }
+  )
+}
+
+export async function deleteAppEnvironment(
+  applicationId: string,
+  envId: string
+): Promise<void> {
+  await api(`/api/applications/${applicationId}/environments/${envId}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function setDefaultAppEnvironment(
+  applicationId: string,
+  envId: string
+): Promise<ApplicationEnvironment> {
+  return api<ApplicationEnvironment>(
+    `/api/applications/${applicationId}/environments/${envId}/set-default`,
+    { method: 'POST' }
+  )
 }
 
 export type CreateInviteResponse = {

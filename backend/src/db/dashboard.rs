@@ -9,7 +9,7 @@ impl Database {
     /// List recent applications across all environments for dashboard.
     pub async fn get_recent_applications(&self, limit: u32) -> AppResult<Vec<Application>> {
         let rows = sqlx::query(
-            "SELECT id, environment_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id, live_deployment_id, health_path, health_timeout_secs \
+            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id, live_deployment_id, health_path, health_timeout_secs \
              FROM applications ORDER BY created_at DESC LIMIT ?1",
         )
         .bind(limit as i32)
@@ -25,8 +25,8 @@ impl Database {
         limit: u32,
     ) -> AppResult<Vec<(Application, String)>> {
         let rows = sqlx::query(
-            "SELECT a.id, a.environment_id, a.name, a.domain, a.image, a.port, a.port_staging, a.live_slot, a.status, a.created_at, a.updated_at, a.repo_url, a.repo_branch, a.dockerfile_path, a.dockerfile_content, a.docker_compose_content, a.build_type, a.node_id, a.live_deployment_id, a.health_path, a.health_timeout_secs, e.project_id \
-             FROM applications a JOIN environments e ON a.environment_id = e.id ORDER BY a.created_at DESC LIMIT ?1",
+            "SELECT id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id, live_deployment_id, health_path, health_timeout_secs \
+             FROM applications ORDER BY created_at DESC LIMIT ?1",
         )
         .bind(limit as i32)
         .fetch_all(&self.pool)

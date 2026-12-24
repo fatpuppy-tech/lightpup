@@ -51,10 +51,12 @@ impl DockerManager {
         host_port: u16,
         container_port: u16,
     ) -> AppResult<String> {
-        self.create_and_start_container_with_env(name, image, host_port, container_port, &[]).await
+        let mut logs = String::new();
+        self.create_and_start_container_with_env(name, image, host_port, container_port, &[], &mut logs).await
     }
 
     /// Like create_and_start_container but with env vars (KEY=VALUE strings).
+    /// Includes pull logs in the provided logs string.
     pub async fn create_and_start_container_with_env(
         &self,
         name: &str,
@@ -62,8 +64,9 @@ impl DockerManager {
         host_port: u16,
         container_port: u16,
         env: &[String],
+        logs: &mut String,
     ) -> AppResult<String> {
-        self.pull_image(image).await?;
+        self.pull_image(image, logs).await?;
 
         let _ = self.client.remove_container(name, Some(RemoveContainerOptions {
             force: true,
@@ -123,13 +126,13 @@ impl DockerManager {
         Ok(())
     }
 
-    pub async fn pull_image(&self, image: &str) -> AppResult<()> {
+    pub async fn pull_image(&self, image: &str, logs: &mut String) -> AppResult<()> {
         if self.client.inspect_image(image).await.is_ok() {
-            tracing::info!("Image {} found locally, skipping pull", image);
+            logs.push_str(&format!("[{}] Image {} found locally, skipping pull\n", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"), image));
             return Ok(());
         }
 
-        tracing::info!("Pulling image: {}", image);
+        logs.push_str(&format!("[{}] Pulling image: {}\n", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"), image));
         
         let options = CreateImageOptions {
             from_image: image,
@@ -142,7 +145,7 @@ impl DockerManager {
             match result {
                 Ok(info) => {
                     if let Some(status) = info.status {
-                        tracing::info!("Pull status: {}", status);
+                        logs.push_str(&format!("[{}] Pull: {}\n", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"), status));
                     }
                 }
                 Err(e) => return Err(crate::Error::Docker(e.to_string())),
@@ -153,7 +156,8 @@ impl DockerManager {
     }
 
     pub async fn deploy(&self, config: &ContainerConfig) -> AppResult<String> {
-        self.pull_image(&config.image).await?;
+        let mut logs = String::new();
+        self.pull_image(&config.image, &mut logs).await?;
 
         // Remove existing container with the same name so we can create a new one (redeploy).
         let _ = self
@@ -164,32 +168,32 @@ impl DockerManager {
             }))
             .await;
 
-        let mut port_bindings = HashMap::new();
+        let container_port_str = format!("{}/tcp", config.container_port);
         let mut exposed_ports = HashMap::new();
-        
-        for port in &config.ports {
-            let container_port = format!("{}/tcp", port.container);
-            exposed_ports.insert(container_port.clone(), HashMap::new());
-            port_bindings.insert(container_port, Some(vec![
-                bollard::service::PortBinding {
-                    host_ip: Some("0.0.0.0".to_string()),
-                    host_port: Some(port.host.to_string()),
-                }
-            ]));
+        exposed_ports.insert(container_port_str.clone(), HashMap::new());
+
+        let mut port_bindings = HashMap::new();
+        port_bindings.insert(
+            container_port_str,
+            Some(vec![bollard::service::PortBinding {
+                host_ip: Some("0.0.0.0".to_string()),
+                host_port: Some(config.host_port.to_string()),
+            }]),
+        );
+
+        let mut env_vars = config.env.clone();
+        if !env_vars.iter().any(|v| v.starts_with("PORT=")) {
+            env_vars.push(format!("PORT={}", config.container_port));
         }
-
-        let env: Vec<String> = config.env.iter().map(|e| e.clone()).collect();
-
-        let host_config = bollard::service::HostConfig {
-            port_bindings: Some(port_bindings),
-            ..Default::default()
-        };
 
         let container_config = Config {
             image: Some(config.image.clone()),
-            env: Some(env),
+            env: Some(env_vars),
             exposed_ports: Some(exposed_ports),
-            host_config: Some(host_config),
+            host_config: Some(bollard::service::HostConfig {
+                port_bindings: Some(port_bindings),
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -204,27 +208,89 @@ impl DockerManager {
         self.client.start_container(&response.id, None::<StartContainerOptions<String>>).await
             .map_err(|e| crate::Error::Docker(e.to_string()))?;
 
-        tracing::info!("Container {} started", response.id);
         Ok(response.id)
     }
 
-    pub async fn get_container_status(&self, name: &str) -> AppResult<Option<String>> {
-        let mut filters = std::collections::HashMap::new();
-        filters.insert("name".to_string(), vec![name.to_string()]);
-        
-        let options = ListContainersOptions::<String> {
-            all: true,
-            filters,
+    pub async fn create_database_container(
+        &self,
+        config: &DatabaseConfig,
+        logs: &mut String,
+    ) -> AppResult<String> {
+        logs.push_str(&format!("[{}] Creating database container: {}\n", 
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"), config.container_name));
+
+        let container_port = 5432u16; // Default for postgres, mysql also uses 3306
+        let container_port_str = if config.image.contains("mysql") || config.image.contains("mariadb") {
+            "3306/tcp".to_string()
+        } else {
+            "5432/tcp".to_string()
+        };
+
+        let mut exposed_ports = std::collections::HashMap::new();
+        exposed_ports.insert(container_port_str.clone(), std::collections::HashMap::new());
+
+        let mut port_bindings = std::collections::HashMap::new();
+        port_bindings.insert(
+            container_port_str,
+            Some(vec![bollard::service::PortBinding {
+                host_ip: Some("0.0.0.0".to_string()),
+                host_port: Some(config.host_port.to_string()),
+            }]),
+        );
+
+        // Wait for database to be ready
+        let health_check = if config.image.contains("mysql") || config.image.contains("mariadb") {
+            "mysqladmin ping -h localhost"
+        } else {
+            "pg_isready -U postgres"
+        };
+
+        let container_config = Config {
+            image: Some(config.image.clone()),
+            env: Some(config.env.clone()),
+            exposed_ports: Some(exposed_ports),
+            host_config: Some(bollard::service::HostConfig {
+                port_bindings: Some(port_bindings),
+                ..Default::default()
+            }),
+            cmd: Some(vec!["/bin/sh".to_string(), "-c".to_string(), format!("{}; exec docker-entrypoint.sh postgres", health_check)]),
             ..Default::default()
         };
-        
-        let containers = self.client.list_containers(Some(options)).await
+
+        // Remove existing container if any
+        let _ = self.client.remove_container(&config.container_name, Some(RemoveContainerOptions {
+            force: true,
+            ..Default::default()
+        })).await;
+
+        let options = CreateContainerOptions {
+            name: config.container_name.clone(),
+            platform: None,
+        };
+
+        logs.push_str(&format!("[{}] Starting database container with image: {}\n", 
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"), config.image));
+
+        let response = self.client.create_container(Some(options), container_config).await
             .map_err(|e| crate::Error::Docker(e.to_string()))?;
+
+        self.client.start_container(&response.id, None::<StartContainerOptions<String>>).await
+            .map_err(|e| crate::Error::Docker(e.to_string()))?;
+
+        // Wait for database to be ready
+        logs.push_str(&format!("[{}] Waiting for database to be ready...\n", 
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")));
         
-        Ok(containers.first().and_then(|c| c.state.clone()))
+        tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
+
+        logs.push_str(&format!("[{}] Database container created successfully\n", 
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")));
+
+        Ok(response.id)
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -232,14 +298,80 @@ pub struct Container {
     pub image: String,
 }
 
+#[derive(Debug, Clone)]
 pub struct ContainerConfig {
-    pub image: String,
     pub name: String,
-    pub ports: Vec<PortMapping>,
+    pub image: String,
+    pub host_port: u16,
+    pub container_port: u16,
     pub env: Vec<String>,
 }
 
-pub struct PortMapping {
-    pub host: u16,
-    pub container: u16,
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    pub container_name: String,
+    pub image: String,
+    pub host_port: u16,
+    pub db_name: String,
+    pub user: String,
+    pub password: String,
+    pub env: Vec<String>,
+}
+
+impl DatabaseConfig {
+    pub fn new(preset_id: &str, app_id: &str, app_name: &str, host_port: u16) -> Self {
+        let password = generate_random_password(16);
+        let user = format!("{}_{}", app_name.replace('-', "_").replace(' ', "_"), &password[..8]);
+        let db_name = app_name.replace('-', "_").replace(' ', "_").to_lowercase();
+        
+        let (image, env) = match preset_id {
+            "mysql" => (
+                "mysql:8".to_string(),
+                vec![
+                    format!("MYSQL_ROOT_PASSWORD={}", &password),
+                    format!("MYSQL_DATABASE={}", db_name),
+                    format!("MYSQL_USER={}", user),
+                    format!("MYSQL_PASSWORD={}", password),
+                ],
+            ),
+            "mariadb" => (
+                "mariadb:11".to_string(),
+                vec![
+                    format!("MARIADB_ROOT_PASSWORD={}", &password),
+                    format!("MARIADB_DATABASE={}", db_name),
+                    format!("MARIADB_USER={}", user),
+                    format!("MARIADB_PASSWORD={}", password),
+                ],
+            ),
+            "postgres" | _ => (
+                "postgres:16-alpine".to_string(),
+                vec![
+                    format!("POSTGRES_PASSWORD={}", &password),
+                    format!("POSTGRES_DB={}", db_name),
+                    format!("POSTGRES_USER={}", user),
+                ],
+            ),
+        };
+
+        Self {
+            container_name: format!("lightpup-db-{}", app_id),
+            image,
+            host_port,
+            db_name,
+            user,
+            password,
+            env,
+        }
+    }
+}
+
+fn generate_random_password(length: usize) -> String {
+    use rand::Rng;
+    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut rng = rand::rngs::OsRng;
+    let mut result = String::with_capacity(length);
+    for _ in 0..length {
+        result.push(CHARSET[rng.gen_range(0..CHARSET.len())] as char);
+    }
+    result
 }

@@ -5,10 +5,10 @@ import { PageMain } from '../components/layout/PageMain'
 import { api } from '../lib/api'
 
 export function NewApplicationPage() {
-  const { envId } = useParams()
+  const { projectId } = useParams()
   const navigate = useNavigate()
 
-  if (!envId) return null
+  if (!projectId) return null
 
   return (
     <div className="flex-1 min-h-screen bg-zinc-950 flex flex-col">
@@ -22,7 +22,7 @@ export function NewApplicationPage() {
           </h2>
           <ApplicationForm
             onSubmit={async (payload) => {
-              await api(`/api/environments/${envId}/applications`, {
+              await api(`/api/projects/${projectId}/applications`, {
                 method: 'POST',
                 body: JSON.stringify(payload),
               })

@@ -27,7 +27,7 @@ async fn list_proxy_apps(State(state): State<AppState>) -> Response {
             domain: r.domain,
             port: r.port as u16,
             status: r.status,
-            environment_name: r.environment_name,
+            environment_name: r.environment_name.unwrap_or_default(),
             project_name: r.project_name,
         })
         .collect();

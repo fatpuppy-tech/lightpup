@@ -3,6 +3,7 @@ use crate::api::auth::CurrentUser;
 use crate::api::error::{self, error_response, validate_domain_optional, validate_name, validate_port};
 use crate::api::permissions::{require_can_mutate_project, require_can_view_project, require_member, visible_project_ids};
 use crate::api::types::{CreateApplicationRequest, EnvVarResponse, SetEnvVarRequest, UpdateApplicationRequest};
+use crate::docker;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -14,8 +15,7 @@ use uuid::Uuid;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/environments/:id", get(get_environment))
-        .route("/api/environments/:id/applications", get(list_applications).post(create_application))
+        .route("/api/projects/:id/applications", get(list_applications).post(create_application))
         .route(
             "/api/applications/:id",
             get(get_application)
@@ -45,16 +45,12 @@ async fn get_environment(
 async fn list_applications(
     State(state): State<AppState>,
     current_user: CurrentUser,
-    Path(env_id): Path<String>,
+    Path(project_id): Path<String>,
 ) -> Response {
-    let env = match state.db.get_environment(&env_id).await {
-        Ok(e) => e,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_view_project(&state, &current_user, &env.project_id).await {
+    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
         return resp;
     }
-    match state.db.get_applications(&env_id).await {
+    match state.db.get_applications(&project_id).await {
         Ok(apps) => Json(apps).into_response(),
         Err(e) => error_response(&e).into_response(),
     }
@@ -63,14 +59,10 @@ async fn list_applications(
 async fn create_application(
     State(state): State<AppState>,
     current_user: CurrentUser,
-    Path(env_id): Path<String>,
+    Path(project_id): Path<String>,
     Json(payload): Json<CreateApplicationRequest>,
 ) -> Response {
-    let env = match state.db.get_environment(&env_id).await {
-        Ok(e) => e,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &env.project_id).await {
+    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
     }
     if let Err(msg) = validate_name(&payload.name, error::NAME_MAX_LEN) {
@@ -89,20 +81,75 @@ async fn create_application(
         Ok(p) => p,
         Err(e) => return error_response(&e).into_response(),
     };
-    let port_staging = (payload.port + 1..=65535u16)
-        .find(|p| !used_ports.contains(p))
-        .unwrap_or(payload.port.wrapping_add(1));
+    let port_staging = payload.port_staging.unwrap_or_else(|| {
+        (payload.port + 1..=65535u16)
+            .find(|p| !used_ports.contains(p))
+            .unwrap_or(payload.port.wrapping_add(1))
+    });
     let id = Uuid::new_v4().to_string();
     let build_type = payload
         .build_type
         .as_deref()
         .unwrap_or("static")
         .to_string();
+
+    // Create database container if db_preset_id is provided
+    let db_config = if let Some(ref db_preset_id) = payload.db_preset_id {
+        let db_name = payload.db_name.clone().unwrap_or_else(|| payload.name.trim().to_lowercase());
+        let db_port = (3306..=65535u16)
+            .find(|p| !used_ports.contains(p))
+            .unwrap_or(3306);
+        
+        let config = docker::DatabaseConfig::new(db_preset_id, &id, payload.name.trim(), db_port);
+        
+        if let Some(ref docker) = *state.docker {
+            let mut logs = String::new();
+            match docker.create_database_container(&config, &mut logs).await {
+                Ok(_) => Some((config, logs)),
+                Err(e) => {
+                    tracing::warn!("Failed to create database container: {}", e);
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Store db config as env vars in application_environments
+    let db_env_vars = if let Some((ref config, _)) = db_config {
+        let host_port = config.host_port;
+        let db_name = &config.db_name;
+        let user = &config.user;
+        let password = &config.password;
+        
+        let (db_type, db_port) = if config.image.contains("mysql") || config.image.contains("mariadb") {
+            ("mysql".to_string(), 3306)
+        } else {
+            ("postgres".to_string(), 5432)
+        };
+        
+        let env_vars = serde_json::json!({
+            "type": db_type,
+            "host": "host.docker.internal",
+            "port": host_port,
+            "database": db_name,
+            "username": user,
+            "password": password,
+            "url": format!("{}://{}:{}@host.docker.internal:{}/{}", db_type, user, password, host_port, db_name)
+        });
+        env_vars.to_string()
+    } else {
+        "{}".to_string()
+    };
+
     match state
         .db
         .create_application(
             &id,
-            &env_id,
+            &project_id,
             payload.name.trim(),
             payload.domain.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()),
             payload.image.trim(),
@@ -116,12 +163,19 @@ async fn create_application(
             &build_type,
             payload.server_id.as_deref(),
         )
-    .await
+        .await
     {
-        Ok(_) => match state.db.get_application(&id).await {
-            Ok(app) => Json(app).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
+        Ok(_) => {
+            // Update default environment with db config if provided
+            if db_config.is_some() {
+                let _ = state.db.update_default_app_env_vars(&id, &db_env_vars).await;
+            }
+            let app = state.db.get_application(&id).await;
+            match app {
+                Ok(a) => Json(a).into_response(),
+                Err(e) => error_response(&e).into_response(),
+            }
+        }
         Err(e) => error_response(&e).into_response(),
     }
 }
@@ -239,6 +293,13 @@ async fn delete_application(
     if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
         return resp;
     }
+    
+    // Delete database container if exists
+    let db_container_name = format!("lightpup-db-{}", id);
+    if let Some(ref docker) = *state.docker {
+        let _ = docker.remove_container(&db_container_name).await;
+    }
+    
     match state.db.delete_application(&id).await {
         Ok(_) => Json(serde_json::json!({"deleted": true})).into_response(),
         Err(e) => error_response(&e).into_response(),

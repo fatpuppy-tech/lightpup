@@ -50,16 +50,16 @@ function App() {
           path="/projects/:projectId/environments/new"
           element={<NewEnvironmentPage />}
         />
-        <Route path="/environments/:envId" element={<EnvironmentPage />} />
-        <Route path="/applications/:appId" element={<ApplicationDetailPage />} />
         <Route
-          path="/environments/:envId/applications/new"
+          path="/projects/:projectId/applications/new"
           element={<NewApplicationPage />}
         />
         <Route
-          path="/environments/:envId/applications/:appId/edit"
+          path="/projects/:projectId/applications/:appId/edit"
           element={<EditApplicationPage />}
         />
+        <Route path="/environments/:envId" element={<EnvironmentPage />} />
+        <Route path="/applications/:appId" element={<ApplicationDetailPage />} />
         <Route
           path="/applications/:appId/deployments"
           element={<DeploymentsPage />}

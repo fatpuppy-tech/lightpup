@@ -23,7 +23,7 @@ pub struct Environment {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Application {
     pub id: String,
-    pub environment_id: String,
+    pub project_id: String,
     pub name: String,
     pub domain: Option<String>,
     pub image: String,
@@ -51,6 +51,16 @@ pub struct Application {
     pub health_path: Option<String>,
     /// Health check timeout in seconds. Default if None.
     pub health_timeout_secs: Option<i32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ApplicationEnvironment {
+    pub id: String,
+    pub application_id: String,
+    pub name: String,
+    pub env_vars: String,
+    pub is_default: bool,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, FromRow)]
@@ -98,7 +108,7 @@ pub struct ProxyAppRow {
     pub domain: Option<String>,
     pub port: i32,
     pub status: String,
-    pub environment_name: String,
+    pub environment_name: Option<String>,
     pub project_name: String,
 }
 

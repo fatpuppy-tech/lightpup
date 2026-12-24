@@ -28,6 +28,7 @@ pub struct CreateApplicationRequest {
     pub domain: Option<String>,
     pub image: String,
     pub port: u16,
+    pub port_staging: Option<u16>,
     pub repo_url: Option<String>,
     pub repo_branch: Option<String>,
     pub dockerfile_path: Option<String>,
@@ -37,6 +38,10 @@ pub struct CreateApplicationRequest {
     pub build_type: Option<String>,
     /// Server (node) id to deploy to. None = first active remote or local Docker.
     pub server_id: Option<String>,
+    /// Database preset ID (mysql, mariadb, postgres)
+    pub db_preset_id: Option<String>,
+    /// Database name
+    pub db_name: Option<String>,
 }
 
 #[derive(Deserialize)]

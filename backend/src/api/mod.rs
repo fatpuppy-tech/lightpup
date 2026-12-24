@@ -1,5 +1,6 @@
 //! API routes: each domain in its own module for readability and maintainability.
 
+mod app_environments;
 mod auth;
 mod applications;
 mod cron_jobs;
@@ -31,6 +32,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
     let protected = Router::new()
         .merge(projects::routes())
         .merge(applications::routes())
+        .merge(app_environments::routes())
         .merge(cron_jobs::routes())
         .merge(deploy::routes())
         .merge(deployments::routes())

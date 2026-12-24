@@ -33,6 +33,7 @@ export function ApplicationForm({
     domain?: string | null
     image: string
     port: number
+    port_staging?: number
     repo_url?: string | null
     repo_branch?: string | null
     dockerfile_path?: string | null
@@ -42,6 +43,8 @@ export function ApplicationForm({
     docker_compose_content?: string | null
     health_path?: string | null
     health_timeout_secs?: number | null
+    db_preset_id?: string | null
+    db_name?: string | null
   }) => Promise<void>
   /** When true, submit button is disabled (e.g. viewer role). */
   disabled?: boolean
@@ -67,6 +70,8 @@ export function ApplicationForm({
   const [serverId, setServerId] = useState<string>(initial?.server_id ?? '')
   const [healthPath, setHealthPath] = useState(initial?.health_path ?? '')
   const [healthTimeoutSecs, setHealthTimeoutSecs] = useState(initial?.health_timeout_secs ?? 5)
+  const [dbPresetId, setDbPresetId] = useState<string>('')
+  const [dbName, setDbName] = useState<string>('')
   const [servers, setServers] = useState<Server[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -127,6 +132,13 @@ export function ApplicationForm({
     setSelectedPreset(preset)
     setImage(preset.image)
     setPort(preset.defaultPort)
+    if (preset.db_preset_id) {
+      setDbPresetId(preset.db_preset_id)
+      setDbName(preset.name.toLowerCase())
+    } else {
+      setDbPresetId('')
+      setDbName('')
+    }
     if (!name) {
       setName(preset.name.toLowerCase())
     }
@@ -184,6 +196,8 @@ export function ApplicationForm({
         docker_compose_content: deployMethod === 'custom' && buildType === 'docker_compose' ? dockerComposeContent : null,
         health_path: healthPath.trim() || null,
         health_timeout_secs: healthTimeoutSecs > 0 ? healthTimeoutSecs : null,
+        db_preset_id: dbPresetId || null,
+        db_name: dbName || null,
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to create application')
@@ -542,6 +556,48 @@ services:
                   onChange={(e) => setPort(parseInt(e.target.value) || 80)}
                   className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
                 />
+              </div>
+            )}
+
+            {/* Database Selection */}
+            {deployMethod === 'quick' && selectedPreset?.db_preset_id && (
+              <div className="p-4 rounded-lg border border-emerald-500/30 bg-emerald-500/5">
+                <div className="flex items-center gap-2 mb-3">
+                  <svg className="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4" />
+                  </svg>
+                  <span className="text-sm font-medium text-emerald-400">Database</span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
+                      Database Type
+                    </label>
+                    <select
+                      value={dbPresetId}
+                      onChange={(e) => setDbPresetId(e.target.value)}
+                      className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+                    >
+                      <option value="mysql">MySQL</option>
+                      <option value="mariadb">MariaDB</option>
+                      <option value="postgres">PostgreSQL</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
+                      Database Name
+                    </label>
+                    <input
+                      value={dbName}
+                      onChange={(e) => setDbName(e.target.value)}
+                      placeholder="mydb"
+                      className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-zinc-500 mt-2">
+                  A database container will be automatically created and linked to this application.
+                </p>
               </div>
             )}
           </div>

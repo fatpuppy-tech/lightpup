@@ -51,10 +51,10 @@ impl Database {
         Ok(Environment::from(row))
     }
 
-    /// Project ID for an application (via its environment). Used for permission checks.
+    /// Project ID for an application. Used for permission checks.
     pub async fn get_project_id_for_application(&self, application_id: &str) -> AppResult<Option<String>> {
         let row = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT e.project_id FROM applications a JOIN environments e ON a.environment_id = e.id WHERE a.id = ?1",
+            "SELECT project_id FROM applications WHERE id = ?1",
         )
         .bind(application_id)
         .fetch_optional(&self.pool)

@@ -48,6 +48,11 @@ cd frontend
 pnpm build
 ```
 
+## Docs
+
+- **Getting started**: `docs/GETTING_STARTED.md`
+- **Development notes**: `docs/DEVELOPMENT.md`
+
 ## License
 
 MIT
