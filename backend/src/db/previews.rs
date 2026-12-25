@@ -88,14 +88,16 @@ impl Database {
         Ok(())
     }
 
-    /// Host ports reserved by applications (both slots) and previews.
-    pub async fn get_used_host_ports(&self) -> AppResult<HashSet<u16>> {
+    /// Host ports reserved by previews and applications (both slots), except by `except_app`.
+    pub async fn get_used_host_ports(&self, except_app: Option<&str>) -> AppResult<HashSet<u16>> {
         let ports: Vec<u16> = sqlx::query_scalar(
-            "SELECT port_primary FROM applications \
-             UNION SELECT port_staging FROM applications \
-             UNION SELECT port FROM applications WHERE build_type = 'docker_compose' \
+            "SELECT port_primary FROM applications WHERE id IS NOT ?1 \
+             UNION SELECT port_staging FROM applications WHERE id IS NOT ?1 \
+             UNION SELECT port FROM applications \
+                   WHERE build_type = 'docker_compose' AND id IS NOT ?1 \
              UNION SELECT host_port FROM preview_environments WHERE host_port IS NOT NULL",
         )
+        .bind(except_app)
         .fetch_all(&self.pool)
         .await?;
         Ok(ports.into_iter().collect())

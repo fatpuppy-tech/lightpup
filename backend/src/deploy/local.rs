@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::log::DeployLog;
-use super::{app_volumes, container_env, container_names, database, network_name, slug};
+use super::{app_volumes, container_env, container_names, database, network_name, slot_port, slug};
 use crate::db::Application;
 use crate::docker::{ContainerSpec, ContainerState, DockerManager};
 use crate::{AppResult, AppState, Error};
@@ -44,11 +44,14 @@ pub(super) async fn deploy(
         database::ensure_running(state, app, log).await?;
     }
     let [old, new] = container_names(app);
-    let (slot, host_port) = if app.live_slot == "secondary" {
-        ("primary", app.port_primary)
+    let slot = if app.live_slot == "secondary" {
+        "primary"
     } else {
-        ("secondary", app.port_staging)
+        "secondary"
     };
+    // A failed attempt may have left a container that still holds the port.
+    docker.remove_container(&new).await?;
+    let host_port = slot_port(state, app, slot).await?;
     let spec = ContainerSpec {
         name: new.clone(),
         image: image.to_string(),

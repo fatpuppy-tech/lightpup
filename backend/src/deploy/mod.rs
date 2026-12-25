@@ -364,13 +364,34 @@ fn app_volumes(app: &Application) -> AppResult<Vec<(String, String)>> {
         .collect())
 }
 
+fn port_is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
+/// The host port for a slot's next container. Moves the slot to another port if something else has
+/// taken it: another program, or an application from before ports were assigned automatically.
+async fn slot_port(state: &AppState, app: &Application, slot: &str) -> AppResult<u16> {
+    let (port, other) = if slot == "secondary" {
+        (app.port_staging, app.port_primary)
+    } else {
+        (app.port_primary, app.port_staging)
+    };
+    let reserved = state.db.get_used_host_ports(Some(&app.id)).await?;
+    if port != other && !reserved.contains(&port) && port_is_free(port) {
+        return Ok(port);
+    }
+    let [port] = allocate_ports(state).await?;
+    state.db.set_slot_port(&app.id, slot, port).await?;
+    Ok(port)
+}
+
 /// Pick `N` host ports that no application has reserved and nothing on this machine is using.
 pub async fn allocate_ports<const N: usize>(state: &AppState) -> AppResult<[u16; N]> {
-    let mut used = state.db.get_used_host_ports().await?;
+    let mut used = state.db.get_used_host_ports(None).await?;
     let mut ports = [0; N];
     for slot in &mut ports {
         *slot = (10_000..=u16::MAX)
-            .find(|p| !used.contains(p) && std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok())
+            .find(|p| !used.contains(p) && port_is_free(*p))
             .ok_or_else(|| Error::Unavailable("No free host ports left".into()))?;
         used.insert(*slot);
     }

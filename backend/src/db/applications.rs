@@ -144,6 +144,21 @@ impl Database {
         Ok(())
     }
 
+    /// Change the host port of a slot ("primary" or "secondary").
+    pub async fn set_slot_port(&self, id: &str, slot: &str, port: u16) -> AppResult<()> {
+        let sql = if slot == "secondary" {
+            "UPDATE applications SET port_staging = ?1 WHERE id = ?2"
+        } else {
+            "UPDATE applications SET port_primary = ?1 WHERE id = ?2"
+        };
+        sqlx::query(sql)
+            .bind(port)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Mark a deployment live on targets without blue-green slots.
     pub async fn set_live_deployment(&self, id: &str, deployment_id: &str) -> AppResult<()> {
         sqlx::query("UPDATE applications SET live_deployment_id = ?1 WHERE id = ?2")
