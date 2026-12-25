@@ -35,6 +35,7 @@ export function useServerTerminal(
     const socket = new WebSocket(
       `${proto}://${window.location.host}/api/servers/${encodeURIComponent(serverId)}/terminal/ws`
     )
+    socket.binaryType = 'arraybuffer'
 
     const fit = () => {
       fitAddon.fit()
@@ -51,7 +52,9 @@ export function useServerTerminal(
       fit()
     })
     socket.addEventListener('message', (event) => {
-      if (!disposed && typeof event.data === 'string') term.write(event.data)
+      if (disposed) return
+      // Shell output is binary, because a chunk may end inside a UTF-8 character.
+      term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data))
     })
     socket.addEventListener('close', () => {
       if (disposed) return

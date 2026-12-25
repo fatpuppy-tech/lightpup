@@ -25,36 +25,10 @@ import {
 import { loadJson, saveJson } from '../lib/storage'
 import { useServerTerminal } from '../hooks/useServerTerminal'
 
-type TabKey = 'general' | 'deployments' | 'maintenance' | 'proxy' | 'terminal' | 'danger'
+type TabKey = 'general' | 'maintenance' | 'proxy' | 'terminal' | 'danger'
 
-type ServerUiConfig = {
-  ssh_port: number
-  ssh_connect_timeout_sec: number
-  ssh_keepalive_interval_sec: number
-  ssh_strict_host_key_checking: boolean
-  max_concurrent_deploys: number
-  deploy_root_dir: string
-  docker_context: string
-  notes: string
-}
-
-const DEFAULT_UI: ServerUiConfig = {
-  ssh_port: 22,
-  ssh_connect_timeout_sec: 10,
-  ssh_keepalive_interval_sec: 30,
-  ssh_strict_host_key_checking: true,
-  max_concurrent_deploys: 1,
-  deploy_root_dir: '',
-  docker_context: '',
-  notes: '',
-}
-
-function advancedKeyForServer(serverId: string) {
-  return `lightpup.ui.server.${serverId}.advanced`
-}
-
-function mergeUiConfig(partial: Partial<ServerUiConfig> | null | undefined) {
-  return { ...DEFAULT_UI, ...(partial ?? {}) }
+function notesKey(serverId: string) {
+  return `lightpup.ui.server.${serverId}.notes`
 }
 
 export function ServerDetailPage() {
@@ -68,7 +42,7 @@ export function ServerDetailPage() {
   const [sshKeyPath, setSshKeyPath] = useState('')
   const [sshKeyContent, setSshKeyContent] = useState('')
   const [useKeyContent, setUseKeyContent] = useState(false)
-  const [uiConfig, setUiConfig] = useState<ServerUiConfig>(DEFAULT_UI)
+  const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
@@ -89,6 +63,7 @@ export function ServerDetailPage() {
 
   useEffect(() => {
     let next = (searchParams.get('tab') as TabKey | null) ?? 'general'
+    if (!['general', 'maintenance', 'proxy', 'terminal', 'danger'].includes(next)) next = 'general'
     if (next === 'terminal' && !showTerminal) next = 'general'
     if (next === 'maintenance' && !editable) next = 'general'
     setTab(next)
@@ -104,17 +79,11 @@ export function ServerDetailPage() {
       setSshKeyPath(s.ssh_key_path ?? '')
       setSshKeyContent('')
       setUseKeyContent(false)
-      const stored = loadJson<Partial<ServerUiConfig>>(advancedKeyForServer(s.id), {})
-      setUiConfig(mergeUiConfig(stored))
+      setNotes(loadJson<string>(notesKey(s.id), ''))
     })
   }, [serverId])
 
   const isLocalhost = address.toLowerCase() === 'localhost' || address === '127.0.0.1'
-
-  useEffect(() => {
-    if (!serverId) return
-    saveJson(advancedKeyForServer(serverId), uiConfig)
-  }, [uiConfig, serverId])
 
   function switchTab(next: TabKey) {
     setSearchParams((prev) => {
@@ -142,6 +111,9 @@ export function ServerDetailPage() {
       setServer(updated)
       setSshKeyContent('')
       setUseKeyContent(false)
+      toast('Server saved.', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to save server', 'error')
     } finally {
       setSaving(false)
     }
@@ -158,6 +130,8 @@ export function ServerDetailPage() {
         }),
       })
       setServer(updated)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to update server', 'error')
     } finally {
       setSaving(false)
     }
@@ -170,6 +144,8 @@ export function ServerDetailPage() {
       await api(`/api/servers/${serverId}`, { method: 'DELETE' })
       setConfirmDeleteOpen(false)
       navigate('/servers')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to remove server', 'error')
     } finally {
       setDeleting(false)
     }
@@ -275,7 +251,6 @@ export function ServerDetailPage() {
               variant="buttons"
               tabs={[
                 { key: 'general', label: 'General' },
-                { key: 'deployments', label: 'Deployments' },
                 ...(editable ? [{ key: 'maintenance', label: 'Maintenance' }] : []),
                 { key: 'proxy', label: 'Proxy' },
                 ...(showTerminal ? [{ key: 'terminal', label: 'Terminal' }] : []),
@@ -306,7 +281,8 @@ export function ServerDetailPage() {
                         placeholder="10.0.0.5 or example.com"
                       />
                       <p className="mt-1 text-[11px] text-zinc-500">
-                        Hostname or IP address of the Docker host. For local Docker, use{' '}
+                        Hostname or IP address of the Docker host, with <code>:port</code> if SSH is not on 22. For
+                        local Docker, use{' '}
                         <code className="rounded bg-zinc-900 px-1 py-0.5 text-[10px]">localhost</code>.
                       </p>
                     </div>
@@ -372,123 +348,14 @@ export function ServerDetailPage() {
                     </>
                   )}
 
-                  {!isLocalhost && (
-                    <div className="border-t border-zinc-800/80 pt-4 space-y-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-sm font-semibold text-zinc-100">
-                            Connection options (UI-only for now)
-                          </div>
-                          <p className="mt-1 text-xs text-zinc-500">
-                            Saved in your browser for this server and won’t affect connections yet.
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            setUiConfig((prev) => ({
-                              ...prev,
-                              ssh_port: DEFAULT_UI.ssh_port,
-                              ssh_connect_timeout_sec: DEFAULT_UI.ssh_connect_timeout_sec,
-                              ssh_keepalive_interval_sec: DEFAULT_UI.ssh_keepalive_interval_sec,
-                              ssh_strict_host_key_checking: DEFAULT_UI.ssh_strict_host_key_checking,
-                            }))
-                          }
-                        >
-                          Reset
-                        </Button>
-                      </div>
-
-                      <div className="grid gap-3 md:grid-cols-2 text-xs">
-                        <div className="space-y-1">
-                          <Label>SSH port</Label>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={65535}
-                            value={uiConfig.ssh_port}
-                            onChange={(e) =>
-                              setUiConfig((prev) => ({
-                                ...prev,
-                                ssh_port: Math.max(
-                                  1,
-                                  Number.parseInt(e.target.value || '22', 10),
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid gap-3 md:grid-cols-2 text-xs">
-                        <div className="space-y-1">
-                          <Label>SSH connect timeout (sec)</Label>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={300}
-                            value={uiConfig.ssh_connect_timeout_sec}
-                            onChange={(e) =>
-                              setUiConfig((prev) => ({
-                                ...prev,
-                                ssh_connect_timeout_sec: Math.max(
-                                  1,
-                                  Number.parseInt(e.target.value || '10', 10),
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label>SSH keepalive interval (sec)</Label>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={300}
-                            value={uiConfig.ssh_keepalive_interval_sec}
-                            onChange={(e) =>
-                              setUiConfig((prev) => ({
-                                ...prev,
-                                ssh_keepalive_interval_sec: Math.max(
-                                  0,
-                                  Number.parseInt(e.target.value || '30', 10),
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          id="strictHostKeyCheckingEdit"
-                          checked={uiConfig.ssh_strict_host_key_checking}
-                          onChange={(e) =>
-                            setUiConfig((prev) => ({
-                              ...prev,
-                              ssh_strict_host_key_checking: e.target.checked,
-                            }))
-                          }
-                          className="rounded bg-zinc-800 border-zinc-700"
-                        />
-                        <Label
-                          htmlFor="strictHostKeyCheckingEdit"
-                          className="text-zinc-300! m-0"
-                        >
-                          Strict host key checking
-                        </Label>
-                      </div>
-                    </div>
-                  )}
-
                   <div className="border-t border-zinc-800/80 pt-4 space-y-1">
-                    <Label>Notes (UI-only)</Label>
+                    <Label>Notes (kept in this browser only)</Label>
                     <textarea
-                      value={uiConfig.notes}
-                      onChange={(e) => setUiConfig((prev) => ({ ...prev, notes: e.target.value }))}
+                      value={notes}
+                      onChange={(e) => {
+                        setNotes(e.target.value)
+                        saveJson(notesKey(server.id), e.target.value)
+                      }}
                       placeholder="Anything about this server you want to remember…"
                       className="w-full h-24 px-3 py-2 bg-zinc-900 border border-zinc-800 rounded text-xs text-zinc-300 resize-y"
                     />
@@ -513,79 +380,6 @@ export function ServerDetailPage() {
                   <div>
                     <span className="font-semibold text-zinc-300">Created: </span>
                     <span>{formatDateTime(server.created_at)}</span>
-                  </div>
-                </Card>
-              </section>
-            )}
-
-            {tab === 'deployments' && (
-              <section className="space-y-4">
-                <Card className="p-4 space-y-4">
-                  <div>
-                    <h2 className="text-sm font-semibold text-zinc-100">Deployment settings</h2>
-                    <p className="mt-1 text-xs text-zinc-500">
-                      These are UI-only for now (saved in your browser per server).
-                    </p>
-                  </div>
-
-                  <div className="grid gap-3 md:grid-cols-2 text-xs">
-                    <div className="space-y-1">
-                      <Label>Max concurrent builds / deploys</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={32}
-                        value={uiConfig.max_concurrent_deploys}
-                        onChange={(e) =>
-                          setUiConfig((prev) => ({
-                            ...prev,
-                            max_concurrent_deploys: Math.max(
-                              1,
-                              Number.parseInt(e.target.value || '1', 10),
-                            ),
-                          }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Docker context</Label>
-                      <Input
-                        value={uiConfig.docker_context}
-                        onChange={(e) =>
-                          setUiConfig((prev) => ({ ...prev, docker_context: e.target.value }))
-                        }
-                        placeholder="default"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 text-xs">
-                    <Label>Deploy root directory</Label>
-                    <Input
-                      value={uiConfig.deploy_root_dir}
-                      onChange={(e) =>
-                        setUiConfig((prev) => ({ ...prev, deploy_root_dir: e.target.value }))
-                      }
-                      placeholder="/opt/lightpup"
-                    />
-                  </div>
-
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setUiConfig((prev) => ({
-                          ...prev,
-                          max_concurrent_deploys: DEFAULT_UI.max_concurrent_deploys,
-                          deploy_root_dir: DEFAULT_UI.deploy_root_dir,
-                          docker_context: DEFAULT_UI.docker_context,
-                        }))
-                      }
-                    >
-                      Reset deployment settings
-                    </Button>
                   </div>
                 </Card>
               </section>

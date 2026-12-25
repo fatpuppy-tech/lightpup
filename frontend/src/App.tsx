@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from './components/layout/AppLayout'
 import { ProtectedLayout } from './components/layout/ProtectedLayout'
@@ -9,7 +10,6 @@ import { ProjectPage } from './pages/ProjectPage'
 import { NewEnvironmentPage } from './pages/NewEnvironmentPage'
 import { EnvironmentPage } from './pages/EnvironmentPage'
 import { ApplicationDetailPage } from './pages/ApplicationDetailPage'
-import { ServerDetailPage } from './pages/ServerDetailPage'
 import { NewApplicationPage } from './pages/NewApplicationPage'
 import { EditApplicationPage } from './pages/EditApplicationPage'
 import { DeploymentsPage } from './pages/DeploymentsPage'
@@ -28,6 +28,11 @@ import { ServersPage } from './pages/ServersPage'
 import { NewServerPage } from './pages/NewServerPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { InvitePage } from './pages/InvitePage'
+
+// Contains the terminal emulator, which is large and rarely needed.
+const ServerDetailPage = lazy(() =>
+  import('./pages/ServerDetailPage').then((m) => ({ default: m.ServerDetailPage }))
+)
 
 function App() {
   return (
@@ -79,7 +84,7 @@ function App() {
         </Route>
         <Route path="/servers" element={<ServersPage />} />
         <Route path="/servers/new" element={<NewServerPage />} />
-          <Route path="/servers/:serverId" element={<ServerDetailPage />} />
+          <Route path="/servers/:serverId" element={<Suspense><ServerDetailPage /></Suspense>} />
         </Route>
       </Route>
     </Routes>

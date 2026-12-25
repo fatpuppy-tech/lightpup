@@ -4,6 +4,7 @@ import { Button } from '../components/atoms/Button'
 import { Card } from '../components/atoms/Card'
 import { Skeleton } from '../components/atoms/Skeleton'
 import { Badge } from '../components/atoms/Badge'
+import { LogViewer } from '../components/molecules/LogViewer'
 import { Breadcrumbs } from '../components/molecules/Breadcrumbs'
 import { EmptyState } from '../components/molecules/EmptyState'
 import { PageMain } from '../components/layout/PageMain'
@@ -177,7 +178,7 @@ export function DeploymentsPage() {
             >
               <div>
                 <div className="text-sm font-medium text-zinc-100">
-                  v{d.version}
+                  {d.version}
                 </div>
                 <div className="text-xs text-zinc-500">
                   {new Date(d.started_at).toLocaleString()}
@@ -211,40 +212,7 @@ export function DeploymentsPage() {
         )}
         {selectedLogs && (
           <Card className="p-4">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Deployment logs
-              </h3>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(selectedLogs)
-                  }}
-                >
-                  Copy
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const blob = new Blob([selectedLogs], { type: 'text/plain' })
-                    const url = URL.createObjectURL(blob)
-                    const a = document.createElement('a')
-                    a.href = url
-                    a.download = 'deployment-logs.txt'
-                    a.click()
-                    URL.revokeObjectURL(url)
-                  }}
-                >
-                  Download
-                </Button>
-              </div>
-            </div>
-            <pre className="max-h-96 overflow-y-auto rounded-md bg-black p-3 text-xs text-zinc-300">
-              {selectedLogs}
-            </pre>
+            <LogViewer title="Deployment log" text={selectedLogs} filename="deployment-logs.txt" />
           </Card>
         )}
       </PageMain>

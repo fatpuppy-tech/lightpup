@@ -14,13 +14,6 @@ type WebhookUrl = {
   secret: string
 }
 
-function authBase(): string {
-  if (typeof window !== 'undefined' && window.location.port === '5173') {
-    return 'http://localhost:3000'
-  }
-  return ''
-}
-
 export function SettingsIntegrationsTab() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [settings, setSettings] = useState<GithubSettings>({ connected: false, server_url: null })
@@ -106,7 +99,7 @@ export function SettingsIntegrationsTab() {
   const isConnected = settings.connected
   const githubError = githubParam === 'error'
   const githubSuccess = githubParam === 'connected'
-  const authStartUrl = `${authBase()}/auth/github/start`
+  const authStartUrl = `/auth/github/start`
 
   return (
     <div className="space-y-6 pt-4">

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Card } from '../components/atoms/Card'
 import { Badge } from '../components/atoms/Badge'
 import { Button } from '../components/atoms/Button'
+import { LogViewer } from '../components/molecules/LogViewer'
 import { Breadcrumbs } from '../components/molecules/Breadcrumbs'
 import { PageMain } from '../components/layout/PageMain'
 import { useAuth } from '../contexts/AuthContext'
@@ -68,7 +69,7 @@ export function DeploymentDetailPage() {
           { label: 'Deployments', href: `/applications/${appId}/deployments` } as const,
         ]
       : []),
-    { label: deployment ? `v${deployment.version}` : 'Deployment' },
+    { label: deployment ? deployment.version : 'Deployment' },
   ]
 
   return (
@@ -97,7 +98,7 @@ export function DeploymentDetailPage() {
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h1 className="text-base font-semibold text-zinc-100">
-                    Deployment v{deployment.version}
+                    Deployment {deployment.version}
                   </h1>
                   <p className="mt-1 text-xs text-zinc-500">
                     Application ID{' '}
@@ -164,42 +165,11 @@ export function DeploymentDetailPage() {
             </Card>
 
             <Card className="p-4">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-zinc-100">
-                  Logs
-                </h2>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      const text = deployment.logs || 'No logs available.'
-                      await navigator.clipboard.writeText(text)
-                    }}
-                  >
-                    Copy
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const text = deployment.logs || 'No logs available.'
-                      const blob = new Blob([text], { type: 'text/plain' })
-                      const url = URL.createObjectURL(blob)
-                      const a = document.createElement('a')
-                      a.href = url
-                      a.download = `deployment-${deployment.id}-logs.txt`
-                      a.click()
-                      URL.revokeObjectURL(url)
-                    }}
-                  >
-                    Download
-                  </Button>
-                </div>
-              </div>
-              <pre className="max-h-[28rem] overflow-y-auto rounded-md bg-black p-3 text-xs text-zinc-300">
-                {deployment.logs || 'No logs available.'}
-              </pre>
+              <LogViewer
+                title="Log"
+                text={deployment.logs ?? ''}
+                filename={`deployment-${deployment.id}.txt`}
+              />
             </Card>
           </>
         )}

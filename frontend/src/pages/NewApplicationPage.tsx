@@ -2,6 +2,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { PageHeaderBack } from '../components/molecules/PageHeader'
 import { ApplicationForm } from '../components/organisms/ApplicationForm'
 import { PageMain } from '../components/layout/PageMain'
+import type { Application } from '../lib/api'
 import { api } from '../lib/api'
 
 export function NewApplicationPage() {
@@ -22,11 +23,11 @@ export function NewApplicationPage() {
           </h2>
           <ApplicationForm
             onSubmit={async (payload) => {
-              await api(`/api/projects/${projectId}/applications`, {
+              const app = await api<Application>(`/api/projects/${projectId}/applications`, {
                 method: 'POST',
                 body: JSON.stringify(payload),
               })
-              navigate(-1)
+              navigate(`/applications/${app.id}`, { replace: true })
             }}
           />
         </div>

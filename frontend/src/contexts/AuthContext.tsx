@@ -68,7 +68,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null)
       setSetupRequired(false)
       setLoading(false)
-      if (window.location.pathname !== '/login') {
+      const page = window.location.pathname
+      if (!page.endsWith('/login') && !page.endsWith('/invite')) {
         navigate('/login', { replace: true })
       }
     })

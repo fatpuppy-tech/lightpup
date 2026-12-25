@@ -7,7 +7,7 @@ import { Label } from '../../components/atoms/Label'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../contexts/ToastContext'
 import type { UserInfo } from '../../lib/api'
-import { createInvite, createUser, listUsers, isAdmin } from '../../lib/api'
+import { createInvite, inviteUrl, createUser, listUsers, isAdmin } from '../../lib/api'
 
 export function SettingsUsersTab() {
   const { user } = useAuth()
@@ -78,7 +78,7 @@ export function SettingsUsersTab() {
         email: inviteEmail.trim() || undefined,
         expires_in_days: 7,
       })
-      setInviteLink(res.invite_link)
+      setInviteLink(inviteUrl(res.token))
       setInviteUsername('')
       setInviteEmail('')
       setInviteRole('member')

@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // The backend serves the dashboard here; / belongs to its proxy.
+  base: '/ui/',
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {

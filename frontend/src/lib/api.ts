@@ -17,8 +17,11 @@ export type Application = {
   name: string
   domain?: string | null
   image: string
+  /** Port the app listens on inside its container (Compose: published host port). */
   port: number
-  port_staging?: number
+  /** Host ports of the two blue-green slots. */
+  port_primary: number
+  port_staging: number
   live_slot: string
   status: string
   build_type: 'static' | 'docker' | 'docker_compose' | 'railpack'
@@ -33,6 +36,32 @@ export type Application = {
   live_deployment_id?: string | null
   health_path?: string | null
   health_timeout_secs?: number | null
+  /** One `name:/path/in/container` per line. */
+  volumes?: string | null
+  /** Managed database next to the app: postgres, mysql or mariadb. */
+  database_kind?: string | null
+}
+
+/** Body for creating (POST) and changing (PUT) an application. On change, null clears a setting. */
+export type ApplicationPayload = {
+  name: string
+  image: string
+  port: number
+  build_type: Application['build_type']
+  domain: string | null
+  repo_url: string | null
+  repo_branch: string | null
+  dockerfile_path: string | null
+  dockerfile_content: string | null
+  docker_compose_content: string | null
+  server_id: string | null
+  health_path: string | null
+  health_timeout_secs: number | null
+  volumes: string | null
+  /** The rest only applies when creating. */
+  env?: Record<string, string>
+  db_preset_id?: string | null
+  db_name?: string | null
 }
 
 export type ApplicationEnvironment = {
@@ -170,8 +199,6 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (res.status === 401) {
     api401Handler?.()
-    const text = await res.text()
-    throw new Error(text || 'Unauthorized')
   }
   if (!res.ok) {
     const contentType = res.headers.get('content-type')
@@ -497,6 +524,7 @@ export async function setDefaultAppEnvironment(
 }
 
 export type CreateInviteResponse = {
+  /** Built from the server's configured URL; prefer inviteUrl(token). */
   invite_link: string
   token: string
   username: string
@@ -519,6 +547,11 @@ export async function createInvite(params: {
       expires_in_days: params.expires_in_days ?? 7,
     }),
   })
+}
+
+/** Invite link on the address this page was opened with. */
+export function inviteUrl(token: string): string {
+  return `${window.location.origin}${import.meta.env.BASE_URL}invite?token=${encodeURIComponent(token)}`
 }
 
 export type InviteInfo = { username: string; role: string; valid: boolean }
@@ -562,6 +595,11 @@ export async function getOnboardingStatus(): Promise<OnboardingStatus> {
   return api('/api/onboarding')
 }
 
+export function appStatusToBadgeVariant(status: string) {
+  return status === 'running' ? ('success' as const) : ('muted' as const)
+}
+
+/** For deployments; applications use appStatusToBadgeVariant. */
 export function statusToBadgeVariant(status: string) {
   if (status === 'success') return 'success' as const
   if (status === 'failed') return 'danger' as const
