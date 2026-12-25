@@ -45,6 +45,8 @@ pub struct ApplicationPatch {
     /// One `name:/path/in/container` per line.
     #[serde(default, deserialize_with = "nullable")]
     pub volumes: Option<Option<String>>,
+    /// Admins only.
+    pub compose_host_access: Option<bool>,
 }
 
 #[derive(Deserialize)]

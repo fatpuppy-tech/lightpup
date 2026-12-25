@@ -44,6 +44,8 @@ pub struct Application {
     pub health_timeout_secs: Option<u32>,
     /// One `name:/path/in/container` per line.
     pub volumes: Option<String>,
+    /// An admin allowed the Compose file to reach outside its containers.
+    pub compose_host_access: bool,
     /// Managed database started next to the app: "postgres", "mysql" or "mariadb".
     pub database_kind: Option<String>,
 }

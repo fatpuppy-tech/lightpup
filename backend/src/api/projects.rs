@@ -1,6 +1,6 @@
 //! Projects: members and shared environment variables.
 
-use crate::api::applications::remove_in_background;
+use crate::api::applications::remove_all;
 use crate::api::auth::CurrentUser;
 use crate::api::permissions::{
     require_create_projects, require_project_edit, require_project_members_edit,
@@ -8,7 +8,7 @@ use crate::api::permissions::{
 };
 use crate::api::validate::{valid_env_key, valid_name, NAME_MAX_LEN};
 use crate::db::{EnvVar, Project, ProjectMember};
-use crate::{AppResult, AppState, Error};
+use crate::{deploy, AppResult, AppState, Error};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -98,7 +98,10 @@ async fn delete_project(
         removed.push((app, previews));
     }
     state.db.delete_project(&id).await?;
-    remove_in_background(&state, removed);
+    tokio::spawn(async move {
+        remove_all(&state, removed).await;
+        deploy::remove_network(&state, &id).await;
+    });
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 

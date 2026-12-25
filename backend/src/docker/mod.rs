@@ -180,6 +180,11 @@ impl DockerManager {
         ignore_missing(self.client.remove_container(name, Some(options)).await)
     }
 
+    /// Fine if it does not exist.
+    pub async fn remove_network(&self, name: &str) -> AppResult<()> {
+        ignore_missing(self.client.remove_network(name).await)
+    }
+
     /// Delete all volumes whose name is or starts with `prefix`, including their data.
     pub async fn delete_volumes(&self, prefix: &str) -> AppResult<()> {
         let options = ListVolumesOptions {

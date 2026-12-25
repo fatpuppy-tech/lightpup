@@ -36,8 +36,17 @@ Data outside volumes is lost with every deployment. Add one `name:/path/in/conta
 
 - Apps with volumes are stopped before the new container starts, because two processes writing the same files would damage them. Expect a few seconds of downtime.
 - Only named volumes are allowed, not host paths.
-- **Deleting an application deletes its volumes and database for good**, including the volumes of a Compose file. The UI asks you to type the name first. Deleting a project through the API does this for all its applications, without asking.
+- **Deleting an application deletes its volumes and database for good**, including the volumes of a Compose file. The UI asks you to type the name first. Deleting a project (Settings > Danger zone) does this for all its applications. The API does not ask.
 - If a remote server cannot be reached at that moment, the container and volumes stay there, and the LightPup log says so.
+
+## What Compose files may do
+
+A Compose file can take over the server, for example by mounting `/`. So by default only settings that stay inside the containers are allowed: images, ports, variables, named volumes, limits, health checks and the like. Refused are, among others, host folders, `privileged`, `devices`, `cap_add`, `network_mode: host`, `build`, volumes and networks of other applications, and settings that read files on the server (`env_file`, `extends`, `include`). The deployment log names what was refused.
+
+- An admin can turn on **Allow access to the server** in the application's settings. When someone who is not an admin changes the file afterwards, an admin has to allow it again.
+- Changing *variables* does not end the permission. In a file you allow, do not use them in host paths or images.
+- Only the application's and project's variables are available as `${NAME}`, not those of LightPup itself.
+- To reach other applications of the project by name, join the project's network: `external: true`, with the name `lightpup-<project id>`.
 
 ## Databases
 

@@ -82,7 +82,9 @@ async fn create_application(
         port: 80,
         ..Default::default()
     };
+    let host_access = payload.settings.compose_host_access;
     apply(&mut app, payload.settings)?;
+    set_host_access(&user, None, &mut app, host_access)?;
     validate(&state, &app).await?;
 
     // The user's own variables may refer to the connection settings: `${DB_HOST}`.
@@ -114,8 +116,11 @@ async fn update_application(
     Path(id): Path<String>,
     Json(patch): Json<ApplicationPatch>,
 ) -> AppResult<Json<Application>> {
-    let mut app = editable_app(&state, &user, &id).await?;
+    let before = editable_app(&state, &user, &id).await?;
+    let mut app = before.clone();
+    let host_access = patch.compose_host_access;
     apply(&mut app, patch)?;
+    set_host_access(&user, Some(&before), &mut app, host_access)?;
     validate(&state, &app).await?;
     state.db.update_application(&app).await?;
     Ok(Json(state.db.get_application(&id).await?))
@@ -164,6 +169,29 @@ fn apply(app: &mut Application, patch: ApplicationPatch) -> AppResult<()> {
     Ok(())
 }
 
+/// Host access is an admin's approval of one particular Compose file. Others can keep or drop it,
+/// but not grant it, and it ends when they change the file.
+fn set_host_access(
+    user: &CurrentUser,
+    before: Option<&Application>,
+    app: &mut Application,
+    requested: Option<bool>,
+) -> AppResult<()> {
+    let granted = before.is_some_and(|b| b.compose_host_access);
+    if user.is_admin() {
+        app.compose_host_access = requested.unwrap_or(granted);
+        return Ok(());
+    }
+    if requested == Some(true) && !granted {
+        return Err(Error::Forbidden(
+            "Only an admin can allow access to the server".into(),
+        ));
+    }
+    let same_file = before.is_some_and(|b| b.docker_compose_content == app.docker_compose_content);
+    app.compose_host_access = granted && same_file && requested != Some(false);
+    Ok(())
+}
+
 async fn validate(state: &AppState, app: &Application) -> AppResult<()> {
     if app.name.is_empty() {
         return invalid("Name is required");
@@ -203,22 +231,19 @@ async fn delete_application(
     let app = editable_app(&state, &user, &id).await?;
     let previews = state.db.get_previews(&app.id).await?;
     state.db.delete_application(&app.id).await?;
-    remove_in_background(&state, vec![(app, previews)]);
+    tokio::spawn(async move { remove_all(&state, vec![(app, previews)]).await });
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
-/// Remove what deleted applications were running. In the background, because it can take a while:
-/// it waits for a running deployment, or for a remote server.
-pub(super) fn remove_in_background(
+/// Remove what deleted applications were running. Run it in the background: it can wait for a
+/// running deployment, or for a remote server.
+pub(super) async fn remove_all(
     state: &AppState,
     apps: Vec<(Application, Vec<PreviewEnvironment>)>,
 ) {
-    let state = state.clone();
-    tokio::spawn(async move {
-        for (app, previews) in apps {
-            deploy::remove(&state, &app, &previews).await;
-        }
-    });
+    for (app, previews) in apps {
+        deploy::remove(state, &app, &previews).await;
+    }
 }
 
 async fn start_application(

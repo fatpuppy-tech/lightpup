@@ -9,11 +9,13 @@ import { api, canEdit } from '../../lib/api'
 const tabLabels: Record<string, string> = {
   members: 'Members',
   env: 'Environment variables',
+  danger: 'Danger zone',
 }
 
 const tabs = [
   { to: 'members', label: 'Members' },
   { to: 'env', label: 'Environment variables' },
+  { to: 'danger', label: 'Danger zone' },
 ] as const
 
 export function ProjectSettingsLayout() {

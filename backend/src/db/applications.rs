@@ -11,9 +11,9 @@ impl Database {
             "INSERT INTO applications (id, project_id, name, domain, image, port, port_primary, \
              port_staging, repo_url, repo_branch, dockerfile_path, dockerfile_content, \
              docker_compose_content, build_type, node_id, health_path, health_timeout_secs, \
-             volumes, database_kind, created_at, updated_at) \
+             volumes, database_kind, created_at, updated_at, compose_host_access) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?20)",
+             ?18, ?19, ?20, ?20, ?21)",
         )
         .bind(&app.id)
         .bind(&app.project_id)
@@ -35,6 +35,7 @@ impl Database {
         .bind(&app.volumes)
         .bind(&app.database_kind)
         .bind(&now)
+        .bind(app.compose_host_access)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -46,7 +47,8 @@ impl Database {
             "UPDATE applications SET name = ?2, domain = ?3, image = ?4, port = ?5, repo_url = ?6, \
              repo_branch = ?7, dockerfile_path = ?8, dockerfile_content = ?9, \
              docker_compose_content = ?10, build_type = ?11, node_id = ?12, health_path = ?13, \
-             health_timeout_secs = ?14, volumes = ?15, updated_at = ?16 WHERE id = ?1",
+             health_timeout_secs = ?14, volumes = ?15, updated_at = ?16, \
+             compose_host_access = ?17 WHERE id = ?1",
         )
         .bind(&app.id)
         .bind(&app.name)
@@ -64,6 +66,7 @@ impl Database {
         .bind(app.health_timeout_secs)
         .bind(&app.volumes)
         .bind(Utc::now().to_rfc3339())
+        .bind(app.compose_host_access)
         .execute(&self.pool)
         .await?;
         Ok(())

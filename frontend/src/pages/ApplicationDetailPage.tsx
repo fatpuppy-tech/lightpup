@@ -10,7 +10,7 @@ import { ApplicationForm } from '../components/organisms/ApplicationForm'
 import { EnvVarsEditor } from '../components/organisms/EnvVarsEditor'
 import { ApplicationLogs } from '../components/organisms/application/ApplicationLogs'
 import { ApplicationSummary } from '../components/organisms/application/ApplicationSummary'
-import { DeleteDataWarning } from '../components/organisms/application/DeleteDataWarning'
+import { DeleteDataWarning } from '../components/molecules/DeleteDataWarning'
 import { CronJobs } from '../components/organisms/application/CronJobs'
 import { DeploymentList } from '../components/organisms/application/DeploymentList'
 import { useAuth } from '../contexts/AuthContext'
@@ -23,6 +23,7 @@ import {
   listApplicationEnv,
   setApplicationEnv,
 } from '../lib/api'
+import { lostData } from '../lib/lostData'
 
 const TABS = [
   { key: 'summary', label: 'Summary' },
@@ -123,7 +124,14 @@ export function ApplicationDetailPage() {
       <ConfirmModal
         open={confirmDelete}
         title="Delete application"
-        message={app && <DeleteDataWarning app={app} />}
+        message={
+          app && (
+            <DeleteDataWarning
+              what="the application"
+              lost={[...lostData(app), 'Deployments, settings and environment variables']}
+            />
+          )
+        }
         confirmText={app?.name}
         confirmLabel="Delete application and data"
         variant="danger"

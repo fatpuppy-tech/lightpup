@@ -3,7 +3,10 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::log::DeployLog;
-use super::{app_volumes, container_env, container_names, database, network_name, slot_port, slug};
+use super::{
+    app_volumes, compose_policy, container_env, container_names, database, network_name, slot_port,
+    slug,
+};
 use crate::db::Application;
 use crate::docker::{ContainerSpec, ContainerState, DockerManager};
 use crate::{AppResult, AppState, Error};
@@ -161,9 +164,13 @@ async fn wait_until_ready(
     Err(Error::Failed(format!("Health check failed: {last}")))
 }
 
+fn compose_project(app: &Application) -> String {
+    format!("lightpup-{}", app.id)
+}
+
 fn compose(app: &Application) -> Command {
     let mut command = Command::new("docker");
-    command.args(["compose", "-p", &format!("lightpup-{}", app.id)]);
+    command.args(["compose", "-p", &compose_project(app)]);
     command
 }
 
@@ -181,20 +188,33 @@ pub(super) async fn compose_up(
         .tempdir()?;
     let file = dir.path().join("compose.yml");
     std::fs::write(&file, content)?;
+    // Available for ${VARIABLE} in the Compose file.
+    let env = compose_policy::environment(state.db.get_deploy_env(app).await?);
+    let with_file = || {
+        let mut command = compose(app);
+        command.env_clear().envs(&env).arg("-f").arg(&file);
+        command
+    };
+    if !app.compose_host_access {
+        compose_policy::check_source(content)?;
+        let mut config = with_file();
+        let model = finish_compose(config.args(["config", "--format", "json"])).await?;
+        compose_policy::check_model(&model, &compose_project(app), &network_name(app))?;
+    }
     log.line("Starting the Compose project").await;
-    let mut up = compose(app);
-    up.arg("-f")
-        .arg(&file)
-        .args(["up", "-d", "--pull", "always", "--remove-orphans"])
-        // Available for ${VARIABLE} in the Compose file.
-        .envs(state.db.get_deploy_env(app).await?);
+    let mut up = with_file();
+    up.args(["up", "-d", "--pull", "always", "--remove-orphans"]);
     log.run("docker compose up", &mut up, None).await?;
     state.db.set_application_status(&app.id, "running").await
 }
 
 /// Runs `docker compose` commands that find the project by name, without its file.
 async fn compose_output(app: &Application, args: &[&str]) -> AppResult<String> {
-    let output = compose(app).args(args).output().await?;
+    finish_compose(compose(app).args(args)).await
+}
+
+async fn finish_compose(command: &mut Command) -> AppResult<String> {
+    let output = command.kill_on_drop(true).output().await?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
         Ok(text)

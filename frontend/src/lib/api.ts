@@ -33,6 +33,8 @@ export type Application = {
   volumes?: string | null
   /** Managed database next to the app: postgres, mysql or mariadb. */
   database_kind?: string | null
+  /** An admin allowed the Compose file to reach outside its containers. */
+  compose_host_access?: boolean
 }
 
 /** Body for creating (POST) and changing (PUT) an application. On change, null clears a setting. */
@@ -51,6 +53,8 @@ export type ApplicationPayload = {
   health_path: string | null
   health_timeout_secs: number | null
   volumes: string | null
+  /** Only admins can turn this on. */
+  compose_host_access?: boolean
   /** The rest only applies when creating. */
   env?: Record<string, string>
   db_preset_id?: string | null

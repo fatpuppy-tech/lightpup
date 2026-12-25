@@ -2,11 +2,13 @@
 //!
 //! - [`build`]: images from a Git repository or a pasted Dockerfile
 //! - [`local`]: containers and Compose projects on this machine
+//! - [`compose_policy`]: what Compose files may do without an admin's permission
 //! - [`remote`]: containers on a server reached over SSH
 //! - [`database`]: the managed database next to an application
 //! - [`preview`]: short-lived containers for a branch
 
 mod build;
+mod compose_policy;
 pub mod database;
 mod local;
 mod log;
@@ -289,6 +291,16 @@ async fn target_server(state: &AppState, app: &Application) -> AppResult<Option<
 /// Whether the application runs on this machine, where the proxy can reach it.
 pub async fn is_local(state: &AppState, app: &Application) -> AppResult<bool> {
     Ok(target_server(state, app).await?.is_none())
+}
+
+/// Remove the network of a deleted project. Best effort.
+pub async fn remove_network(state: &AppState, project_id: &str) {
+    if let Ok(docker) = state.docker() {
+        let name = format!("lightpup-{project_id}");
+        if let Err(e) = docker.remove_network(&name).await {
+            tracing::warn!("Removing network {name}: {e}");
+        }
+    }
 }
 
 /// Environment for the container. `PORT` tells most frameworks where to listen.

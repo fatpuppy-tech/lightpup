@@ -116,3 +116,31 @@ async fn cron_expressions_are_checked() {
     let (status, _) = app.post(&admin, &path, job("0 3 * * 1")).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn only_admins_allow_a_compose_file_to_access_the_server() {
+    let app = TestApp::new().await;
+    let admin = app.admin().await;
+    let mia = app.user(&admin, "mia", "member").await;
+    let project = app.project(&mia, "p").await;
+    let file = json!({ "build_type": "docker_compose", "docker_compose_content": "services: {}" });
+    let created = app.application(&mia, &project, file).await;
+    assert_eq!(created["compose_host_access"], false);
+    let path = format!("/api/applications/{}", created["id"].as_str().unwrap());
+    let put = |session: &str, body: Value| {
+        let (app, path, session) = (&app, &path, session.to_string());
+        async move {
+            let (status, body) = app.call(&session, Method::PUT, path, body).await;
+            (status.as_u16(), body["compose_host_access"].clone())
+        }
+    };
+    let allow = json!({ "compose_host_access": true });
+    assert_eq!(put(&mia, allow.clone()).await.0, 403);
+    assert_eq!(put(&admin, allow.clone()).await, (200, json!(true)));
+    // Other changes keep the approval, a different file ends it.
+    let rename = json!({ "name": "x", "compose_host_access": true });
+    assert_eq!(put(&mia, rename).await, (200, json!(true)));
+    let edit = |content: &str| json!({ "docker_compose_content": content });
+    assert_eq!(put(&admin, edit("a: 1")).await, (200, json!(true)));
+    assert_eq!(put(&mia, edit("a: 2")).await, (200, json!(false)));
+}

@@ -22,6 +22,7 @@ import { SettingsUserEditPage } from './pages/settings/SettingsUserEditPage'
 import { ProjectSettingsLayout } from './pages/project-settings/ProjectSettingsLayout'
 import { ProjectSettingsMembersTab } from './pages/project-settings/ProjectSettingsMembersTab'
 import { ProjectSettingsEnvTab } from './pages/project-settings/ProjectSettingsEnvTab'
+import { ProjectSettingsDangerTab } from './pages/project-settings/ProjectSettingsDangerTab'
 import { ServersPage } from './pages/ServersPage'
 import { NewServerPage } from './pages/NewServerPage'
 import { OnboardingPage } from './pages/OnboardingPage'
@@ -48,6 +49,7 @@ function App() {
           <Route index element={<Navigate to="members" replace />} />
           <Route path="members" element={<ProjectSettingsMembersTab />} />
           <Route path="env" element={<ProjectSettingsEnvTab />} />
+          <Route path="danger" element={<ProjectSettingsDangerTab />} />
         </Route>
         <Route
           path="/projects/:projectId/applications/new"

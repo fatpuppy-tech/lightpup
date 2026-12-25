@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Application, ApplicationPayload, Server } from '../../lib/api'
-import { api } from '../../lib/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { api, isAdmin } from '../../lib/api'
 import type { AppPreset } from '../../lib/appPresets'
 import { formatEnvText, parseEnvText } from '../../lib/envText'
 import { PRESET_DEFAULTS, presetEnv } from '../../lib/presetDefaults'
@@ -39,6 +40,7 @@ type ApplicationFormProps = {
 }
 
 export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationFormProps) {
+  const admin = isAdmin(useAuth().user)
   const [source, setSource] = useState<Source>(sourceOf(initial))
   const [preset, setPreset] = useState<AppPreset | null>(null)
   const [servers, setServers] = useState<Server[]>([])
@@ -55,6 +57,7 @@ export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationForm
     dockerfilePath: initial?.dockerfile_path ?? 'Dockerfile',
     dockerfile: initial?.dockerfile_content ?? '',
     compose: initial?.docker_compose_content ?? '',
+    hostAccess: initial?.compose_host_access ?? false,
     serverId: initial?.server_id ?? '',
     healthPath: initial?.health_path ?? '',
     healthTimeout: String(initial?.health_timeout_secs ?? 5),
@@ -110,6 +113,7 @@ export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationForm
       dockerfile_path: repo && form.useDockerfile ? form.dockerfilePath.trim() : null,
       dockerfile_content: source === 'dockerfile' ? form.dockerfile : null,
       docker_compose_content: source === 'compose' ? form.compose : null,
+      ...(admin && { compose_host_access: source === 'compose' && form.hostAccess }),
       server_id: form.serverId || null,
       health_path: form.healthPath.trim() || null,
       health_timeout_secs: Number(form.healthTimeout) || null,
@@ -212,17 +216,41 @@ export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationForm
       )}
 
       {source === 'compose' && (
-        <FormField
-          label="Compose file"
-          hint="Use images rather than build. Variables of the application are available as ${NAME}."
-        >
-          <Textarea
-            rows={12}
-            value={form.compose}
-            onChange={(e) => set('compose', e.target.value)}
-            placeholder={"services:\n  web:\n    image: nginx:alpine\n    ports:\n      - '8080:80'"}
-          />
-        </FormField>
+        <div className="space-y-4">
+          <FormField
+            label="Compose file"
+            hint="Use images rather than build. Variables of the application are available as ${NAME}."
+          >
+            <Textarea
+              rows={12}
+              value={form.compose}
+              onChange={(e) => set('compose', e.target.value)}
+              placeholder={"services:\n  web:\n    image: nginx:alpine\n    ports:\n      - '8080:80'"}
+            />
+          </FormField>
+          {admin ? (
+            <label className="flex items-start gap-2 text-xs text-zinc-400">
+              <input
+                type="checkbox"
+                checked={form.hostAccess}
+                onChange={(e) => set('hostAccess', e.target.checked)}
+                className="mt-0.5 accent-emerald-500"
+              />
+              <span>
+                <span className="font-medium text-zinc-200">Allow access to the server</span>
+                <br />
+                Needed for host folders, privileged containers, the host network or the Docker
+                socket. Whoever controls these containers can then control the server.
+              </span>
+            </label>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              {initial?.compose_host_access
+                ? 'An admin allowed this file to access the server. If you change the file, an admin has to allow it again.'
+                : 'Host folders, privileged containers, the host network and the Docker socket need the permission of an admin.'}
+            </p>
+          )}
+        </div>
       )}
 
       <div className="grid gap-4 md:grid-cols-2">

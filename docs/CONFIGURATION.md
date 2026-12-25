@@ -53,7 +53,7 @@ If Caddy, Traefik or nginx already handles HTTPS, leave `LIGHTPUP_HTTPS_PORT` un
 
 Members and viewers only see projects they belong to, and their role *in the project* decides what they can change. Whoever creates a project becomes its admin. Single abilities can be added per user: terminal, manage servers, deploy, manage projects, manage members.
 
-The terminal gives full control of a server, so only admins have it by default. Be careful with members too: someone who can deploy a Compose file can give a container access to the host. Give the role only to people you trust.
+The terminal gives full control of a server, so only admins have it by default. Compose files that reach outside their containers need the permission of an admin too, see `DEPLOYMENTS.md`.
 
 ## Security notes
 
