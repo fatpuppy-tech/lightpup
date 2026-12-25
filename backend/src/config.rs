@@ -17,6 +17,8 @@ pub struct Config {
     pub acme_root: Option<PathBuf>,
     /// Database and certificates live here (`LIGHTPUP_DATA_DIR`).
     pub data_dir: PathBuf,
+    /// Backups of applications and of the database (`LIGHTPUP_BACKUP_DIR`).
+    pub backup_dir: PathBuf,
     /// Built frontend served under `/ui` (`LIGHTPUP_UI_DIR`).
     pub ui_dir: PathBuf,
     /// Public dashboard URL for invite links, OAuth and webhooks (`LIGHTPUP_APP_URL`).
@@ -45,15 +47,19 @@ impl Config {
                 .transpose()
         };
         let port = port_from("LIGHTPUP_PORT")?.unwrap_or(3000);
+        let data_dir = var("LIGHTPUP_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(default_data_dir);
         Ok(Self {
+            backup_dir: var("LIGHTPUP_BACKUP_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("backups")),
             listen: SocketAddr::new(host, port),
             https_listen: port_from("LIGHTPUP_HTTPS_PORT")?.map(|p| SocketAddr::new(host, p)),
             acme_directory: var("LIGHTPUP_ACME_DIRECTORY")
                 .unwrap_or_else(|| LETS_ENCRYPT.to_string()),
             acme_root: var("LIGHTPUP_ACME_ROOT").map(PathBuf::from),
-            data_dir: var("LIGHTPUP_DATA_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_data_dir),
+            data_dir,
             ui_dir: var("LIGHTPUP_UI_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("../frontend/dist")),
@@ -93,6 +99,7 @@ mod tests {
         assert_eq!(config.listen.to_string(), "127.0.0.1:8080");
         assert_eq!(config.https_listen.unwrap().to_string(), "127.0.0.1:8443");
         assert_eq!(config.data_dir, PathBuf::from("/srv/lightpup"));
+        assert_eq!(config.backup_dir, PathBuf::from("/srv/lightpup/backups"));
         assert_eq!(config.app_url, "https://paas.example.com");
     }
 

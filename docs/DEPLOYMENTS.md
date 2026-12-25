@@ -56,7 +56,20 @@ An application can get its own PostgreSQL, MySQL or MariaDB when it is created (
 WORDPRESS_DB_HOST=${DB_HOST}
 ```
 
-Changing `DB_PASSWORD` later does not change it in the database. LightPup does not make backups.
+Changing `DB_PASSWORD` later does not change it in the database. See [Backups](#backups).
+
+## Backups
+
+The **Backups** tab of an application backs up its database and all its volumes, now or on a schedule (five fields, UTC). Only applications on the local server are supported.
+
+- Containers that use a volume are paused while it is copied, so the application does not respond during that time. Databases that LightPup manages are dumped without a pause.
+- Of the automatic backups, the newest ones are kept (7 by default). Backups you start yourself stay until you delete them.
+- **Restore** stops the application, replaces its data and starts it again. The current data is backed up first, and put back if the restore fails. Settings, variables and the deployed version do not change.
+- Deleting an application deletes its backups. Download those you need first.
+
+The files are in `LIGHTPUP_BACKUP_DIR/<application id>/<backup id>`: `database.sql.gz` is a plain SQL dump and `<volume>.tar.gz` the content of a volume, so you can also use them without LightPup. They are not encrypted, and by default they are on the same disk as the data. Copy the directory to another machine to be safe against losing the server.
+
+LightPup copies its own database every day to `LIGHTPUP_BACKUP_DIR/lightpup` and keeps 7 copies. It contains all settings, passwords and keys. To restore one, stop LightPup, delete `lightpup.db-wal` and `lightpup.db-shm` in the data directory and replace `lightpup.db` with the copy.
 
 ## Environment variables
 

@@ -11,6 +11,7 @@ import { EnvVarsEditor } from '../components/organisms/EnvVarsEditor'
 import { ApplicationLogs } from '../components/organisms/application/ApplicationLogs'
 import { ApplicationSummary } from '../components/organisms/application/ApplicationSummary'
 import { DeleteDataWarning } from '../components/molecules/DeleteDataWarning'
+import { Backups } from '../components/organisms/application/Backups'
 import { CronJobs } from '../components/organisms/application/CronJobs'
 import { DeploymentList } from '../components/organisms/application/DeploymentList'
 import { useAuth } from '../contexts/AuthContext'
@@ -30,6 +31,7 @@ const TABS = [
   { key: 'deployments', label: 'Deployments' },
   { key: 'logs', label: 'Logs' },
   { key: 'settings', label: 'Settings', editorsOnly: true },
+  { key: 'backups', label: 'Backups', editorsOnly: true },
   { key: 'cron', label: 'Cron jobs', editorsOnly: true },
 ]
 
@@ -194,6 +196,7 @@ export function ApplicationDetailPage() {
               />
             )}
             {tab === 'logs' && <ApplicationLogs appId={app.id} />}
+            {tab === 'backups' && <Backups appId={app.id} appName={app.name} />}
             {tab === 'cron' && <CronJobs appId={app.id} />}
             {tab === 'settings' && (
               <section className="space-y-6">

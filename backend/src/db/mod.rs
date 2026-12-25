@@ -5,6 +5,7 @@
 
 mod applications;
 mod auth;
+mod backups;
 mod dashboard;
 mod deployments;
 mod env_vars;
@@ -29,8 +30,8 @@ use crate::{AppResult, Error};
 
 pub use env_vars::EnvVar;
 pub use types::{
-    Application, DashboardCounts, Deployment, Node, PreviewEnvironment, Project, ProjectMember,
-    ProxyApp, RecentDeployment, ScheduledJob, User,
+    Application, Backup, DashboardCounts, Deployment, Node, PreviewEnvironment, Project,
+    ProjectMember, ProxyApp, RecentDeployment, ScheduledJob, User,
 };
 
 /// Primary entry point for DB access. All query methods are implemented across

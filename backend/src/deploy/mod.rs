@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::db::{Application, Deployment, Node, PreviewEnvironment};
-use crate::{ssh, AppResult, AppState, Error};
+use crate::{backup, ssh, AppResult, AppState, Error};
 use log::DeployLog;
 
 /// Images of this many deployments are kept for releasing an earlier version.
@@ -32,7 +32,7 @@ const KEEP_IMAGES: u32 = 5;
 pub struct Locks(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
 impl Locks {
-    fn get(&self, app_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn get(&self, app_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.0.lock().unwrap_or_else(|e| e.into_inner());
         locks.entry(app_id.to_string()).or_default().clone()
     }
@@ -218,7 +218,7 @@ pub async fn logs(state: &AppState, app: &Application, tail: usize) -> AppResult
     state.docker()?.container_logs(&live, tail).await
 }
 
-/// Remove everything an application runs, and its data: volumes and database. Best effort, and independent of the database rows, which are usually gone by now.
+/// Remove everything an application runs, and its data: volumes, database and backups. Best effort, and independent of the database rows, which are usually gone by now.
 pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvironment]) {
     let lock = state.deploy_locks.get(&app.id);
     let _guard = lock.lock().await;
@@ -239,6 +239,7 @@ pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvi
         Ok(None) => {}
         Err(e) => warn("containers", Err(e)),
     }
+    warn("backups", backup::delete_all(state, &app.id));
     if let Ok(docker) = state.docker() {
         if app.is_compose() {
             warn("Compose project", local::compose_down(app).await);
@@ -377,6 +378,11 @@ pub fn parse_volumes(volumes: &str) -> AppResult<Vec<(String, String)>> {
 
 fn volume_prefix(app_id: &str) -> String {
     format!("lightpup-{app_id}-")
+}
+
+/// How names of an application's volumes and containers start: LightPup's own, and those of Compose.
+pub fn volume_prefixes(app_id: &str) -> [String; 2] {
+    [volume_prefix(app_id), format!("lightpup-{app_id}_")]
 }
 
 /// Volumes with names that are unique per application.

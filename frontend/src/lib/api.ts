@@ -81,6 +81,30 @@ export type ScheduledJob = {
   created_at: string
 }
 
+export type Backup = {
+  id: string
+  application_id: string
+  kind: 'manual' | 'scheduled' | 'before_restore'
+  status: 'running' | 'success' | 'failed'
+  error: string | null
+  size: number
+  created_at: string
+  finished_at: string | null
+  /** Of the last restore of this backup */
+  restore_status: 'running' | 'success' | 'failed' | null
+  restore_error: string | null
+  restored_at: string | null
+  files: { name: string; size: number }[]
+}
+
+export type BackupOverview = {
+  schedule: string | null
+  keep: number
+  /** Why backups are not possible now */
+  problem: string | null
+  backups: Backup[]
+}
+
 export type DashboardDeployment = {
   id: string
   application_id: string

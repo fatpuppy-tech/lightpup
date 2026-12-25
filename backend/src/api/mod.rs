@@ -3,6 +3,7 @@
 mod applications;
 pub mod attempts;
 mod auth;
+mod backups;
 mod cron_jobs;
 mod dashboard;
 mod deployments;
@@ -29,6 +30,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .merge(projects::routes())
         .merge(applications::routes())
         .merge(cron_jobs::routes())
+        .merge(backups::routes())
         .merge(deployments::routes())
         .merge(previews::routes())
         .merge(dashboard::routes())

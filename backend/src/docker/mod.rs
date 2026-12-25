@@ -3,14 +3,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bollard::container::{
-    Config, CreateContainerOptions, LogsOptions, NetworkingConfig, RemoveContainerOptions,
-    StopContainerOptions,
+    Config, CreateContainerOptions, ListContainersOptions, LogsOptions, NetworkingConfig,
+    RemoveContainerOptions, StopContainerOptions,
 };
 use bollard::errors::Error as DockerError;
 use bollard::image::{CreateImageOptions, ListImagesOptions, RemoveImageOptions};
 use bollard::network::CreateNetworkOptions;
 use bollard::service::{
-    EndpointSettings, HealthConfig, HostConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
+    ContainerSummary, EndpointSettings, HealthConfig, HostConfig, PortBinding, RestartPolicy,
+    RestartPolicyNameEnum,
 };
 use bollard::volume::ListVolumesOptions;
 use bollard::Docker;
@@ -152,8 +153,14 @@ impl DockerManager {
             driver: "bridge",
             ..Default::default()
         };
-        self.client.create_network(options).await?;
-        Ok(())
+        match self.client.create_network(options).await {
+            // Another deployment of the project was faster.
+            Err(DockerError::DockerResponseServerError {
+                status_code: 409, ..
+            }) => Ok(()),
+            Err(e) => Err(e.into()),
+            Ok(_) => Ok(()),
+        }
     }
 
     pub async fn start_container(&self, name: &str) -> AppResult<()> {
@@ -183,6 +190,64 @@ impl DockerManager {
     /// Fine if it does not exist.
     pub async fn remove_network(&self, name: &str) -> AppResult<()> {
         ignore_missing(self.client.remove_network(name).await)
+    }
+
+    /// Names of all volumes that start with one of `prefixes`.
+    pub async fn volumes(&self, prefixes: &[String]) -> AppResult<Vec<String>> {
+        let found = self.client.list_volumes::<String>(None).await?;
+        let names = found
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.name);
+        let mut names: Vec<String> = names
+            .filter(|name| prefixes.iter().any(|p| name.starts_with(p)))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    async fn containers(&self, all: bool) -> AppResult<Vec<ContainerSummary>> {
+        let options = ListContainersOptions::<String> {
+            all,
+            ..Default::default()
+        };
+        Ok(self.client.list_containers(Some(options)).await?)
+    }
+
+    /// Ids of running containers that have one of these volumes.
+    pub async fn running_containers_using(&self, volumes: &[String]) -> AppResult<Vec<String>> {
+        let uses = |c: &ContainerSummary| {
+            let mut mounts = c.mounts.iter().flatten();
+            mounts.any(|m| m.name.as_ref().is_some_and(|name| volumes.contains(name)))
+        };
+        let containers = self.containers(false).await?.into_iter();
+        Ok(containers.filter(uses).filter_map(|c| c.id).collect())
+    }
+
+    /// Ids of containers whose name, or whose volume's name, starts with one of `prefixes`.
+    pub async fn containers_of_app(
+        &self,
+        prefixes: &[String],
+        only_running: bool,
+    ) -> AppResult<Vec<String>> {
+        let matches = |name: &str| prefixes.iter().any(|p| name.starts_with(p));
+        let belongs = |c: &ContainerSummary| {
+            let mut names = c.names.iter().flatten();
+            let mut mounts = c.mounts.iter().flatten();
+            names.any(|n| matches(n.trim_start_matches('/')))
+                || mounts.any(|m| m.name.as_deref().is_some_and(matches))
+        };
+        let containers = self.containers(!only_running).await?.into_iter();
+        Ok(containers.filter(belongs).filter_map(|c| c.id).collect())
+    }
+
+    pub async fn pause_container(&self, id: &str) -> AppResult<()> {
+        Ok(self.client.pause_container(id).await?)
+    }
+
+    pub async fn unpause_container(&self, id: &str) -> AppResult<()> {
+        Ok(self.client.unpause_container(id).await?)
     }
 
     /// Delete all volumes whose name is or starts with `prefix`, including their data.

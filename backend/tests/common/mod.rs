@@ -23,6 +23,7 @@ impl TestApp {
             acme_directory: "http://127.0.0.1:1".into(),
             acme_root: None,
             data_dir: dir.path().join("data"),
+            backup_dir: dir.path().join("backups"),
             ui_dir: dir.path().join("ui"),
             app_url: "http://ui.test".into(),
         };

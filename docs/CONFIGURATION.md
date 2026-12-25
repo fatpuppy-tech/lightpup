@@ -8,6 +8,7 @@ All settings are environment variables, and all are optional.
 | `LIGHTPUP_PORT` | `3000` | Port for the dashboard, API and proxy |
 | `LIGHTPUP_HTTPS_PORT` | off | Port for HTTPS, usually `443` |
 | `LIGHTPUP_DATA_DIR` | `~/.local/share/lightpup` | Database, certificates and known SSH hosts |
+| `LIGHTPUP_BACKUP_DIR` | `backups` in the data directory | Backups. Another disk protects against losing this one |
 | `LIGHTPUP_UI_DIR` | `../frontend/dist` | Built dashboard |
 | `LIGHTPUP_APP_URL` | `http://localhost:<port>` | Public URL, for OAuth, webhooks and invite links |
 | `LIGHTPUP_ACME_DIRECTORY` | Let's Encrypt | Another certificate authority that supports ACME |

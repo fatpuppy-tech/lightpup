@@ -1,4 +1,4 @@
-//! Background jobs: scheduled deployments and cleanup of expired previews.
+//! Background jobs: scheduled deployments and backups, and cleanup of expired previews.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use cron::Schedule;
 
-use crate::{deploy, AppResult, AppState, Error};
+use crate::{backup, deploy, AppResult, AppState, Error};
 
 /// Parse a standard five-field cron expression (UTC). The `cron` crate wants seconds first and
 /// numbers weekdays from 1 = Sunday, while everyone else means 0 or 7 = Sunday, 1 = Monday.
@@ -54,7 +54,7 @@ fn weekday_names(field: &str) -> Option<String> {
 }
 
 /// Whether the schedule fires in `(since, until]`.
-fn is_due(schedule: &Schedule, since: DateTime<Utc>, until: DateTime<Utc>) -> bool {
+pub fn is_due(schedule: &Schedule, since: DateTime<Utc>, until: DateTime<Utc>) -> bool {
     schedule.after(&since).next().is_some_and(|t| t <= until)
 }
 
@@ -72,6 +72,12 @@ pub async fn run(state: AppState) {
         }
         if let Err(e) = deploy::preview::remove_expired(&state).await {
             tracing::warn!("Preview cleanup: {e}");
+        }
+        if let Err(e) = backup::run_due(&state, since, now).await {
+            tracing::warn!("Backups: {e}");
+        }
+        if let Err(e) = backup::own_database(&state, now).await {
+            tracing::warn!("Copying LightPup's database: {e}");
         }
         since = now;
     }

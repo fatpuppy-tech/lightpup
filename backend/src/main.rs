@@ -1,4 +1,4 @@
-use lightpup::{config::Config, cron, router, tls, AppState};
+use lightpup::{backup, config::Config, cron, router, tls, AppState};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[tokio::main]
@@ -19,6 +19,7 @@ async fn main() -> anyhow::Result<()> {
     if interrupted > 0 {
         tracing::warn!("Marked {interrupted} interrupted deployment(s) as failed");
     }
+    backup::recover(&state).await?;
     tokio::spawn(cron::run(state.clone()));
 
     let https = axum_server::Handle::new();

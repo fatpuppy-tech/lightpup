@@ -44,7 +44,7 @@ pub(super) async fn deploy(
 ) -> AppResult<()> {
     let docker = state.docker()?;
     if app.database_kind.is_some() {
-        database::ensure_running(state, app, log).await?;
+        database::start(state, app, log).await?;
     }
     let [old, new] = container_names(app);
     let slot = if app.live_slot == "secondary" {

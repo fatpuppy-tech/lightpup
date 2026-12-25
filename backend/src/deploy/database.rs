@@ -79,6 +79,9 @@ pub fn connection_env(
         .collect();
     let database = match database.trim_matches('_') {
         "" => "app",
+        // These exist already and belong to the database server.
+        "mysql" | "sys" | "information_schema" | "performance_schema" | "postgres"
+        | "template0" | "template1" => "app",
         name => name,
     };
     let url = format!(
@@ -98,8 +101,55 @@ pub fn connection_env(
     .collect())
 }
 
+/// Shell script for the database's container that writes a dump to its output.
+pub fn dump_script(kind: &str) -> AppResult<&'static str> {
+    Ok(match kind {
+        "postgres" => "exec pg_dump -U \"$POSTGRES_USER\" --no-owner \"$POSTGRES_DB\"",
+        "mysql" => {
+            "MYSQL_PWD=\"$MYSQL_PASSWORD\" exec mysqldump -h 127.0.0.1 -u\"$MYSQL_USER\" \
+             --single-transaction --no-tablespaces --set-gtid-purged=OFF --routines --events \
+             \"$MYSQL_DATABASE\""
+        }
+        "mariadb" => {
+            "MYSQL_PWD=\"$MARIADB_PASSWORD\" exec mariadb-dump -h 127.0.0.1 -u\"$MARIADB_USER\" \
+             --single-transaction --routines --events \"$MARIADB_DATABASE\""
+        }
+        other => return Err(Error::InvalidInput(format!("Unknown database \"{other}\""))),
+    })
+}
+
+/// Shell script that replaces the database with a dump read from its input.
+pub fn load_script(kind: &str) -> AppResult<&'static str> {
+    Ok(match kind {
+        "postgres" => {
+            "set -e; export PGUSER=\"$POSTGRES_USER\"; \
+             dropdb --if-exists --force \"$POSTGRES_DB\"; createdb \"$POSTGRES_DB\"; \
+             exec psql -q -v ON_ERROR_STOP=1 -d \"$POSTGRES_DB\""
+        }
+        "mysql" => {
+            "set -e; export MYSQL_PWD=\"$MYSQL_PASSWORD\"; db=\"$MYSQL_DATABASE\"; \
+             mysql -h 127.0.0.1 -u\"$MYSQL_USER\" \
+             -e \"DROP DATABASE IF EXISTS \\`$db\\`; CREATE DATABASE \\`$db\\`\" </dev/null; \
+             exec mysql -h 127.0.0.1 -u\"$MYSQL_USER\" \"$db\""
+        }
+        "mariadb" => {
+            "set -e; export MYSQL_PWD=\"$MARIADB_PASSWORD\"; db=\"$MARIADB_DATABASE\"; \
+             mariadb -h 127.0.0.1 -u\"$MARIADB_USER\" \
+             -e \"DROP DATABASE IF EXISTS \\`$db\\`; CREATE DATABASE \\`$db\\`\" </dev/null; \
+             exec mariadb -h 127.0.0.1 -u\"$MARIADB_USER\" \"$db\""
+        }
+        other => return Err(Error::InvalidInput(format!("Unknown database \"{other}\""))),
+    })
+}
+
 /// Start the database if needed and wait until it accepts connections.
-pub(super) async fn ensure_running(
+pub async fn ensure_running(state: &AppState, app: &Application) -> AppResult<()> {
+    let mut log = DeployLog::new(state.db.clone(), None);
+    start(state, app, &mut log).await
+}
+
+/// Like [`ensure_running`], and tell the deployment log about it.
+pub(super) async fn start(
     state: &AppState,
     app: &Application,
     log: &mut DeployLog,
@@ -165,6 +215,20 @@ pub(super) async fn ensure_running(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_names_are_safe() {
+        for (app, expected) in [
+            ("My Blog", "my_blog"),
+            ("--", "app"),
+            ("MySQL", "app"),
+            ("postgres", "app"),
+        ] {
+            let env = connection_env("mysql", "id", app).unwrap();
+            assert_eq!(env["DB_NAME"], expected);
+            assert!(env["DATABASE_URL"].ends_with(&format!(":3306/{expected}")));
+        }
+    }
 
     #[test]
     fn connection_settings() {

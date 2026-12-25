@@ -48,6 +48,10 @@ pub struct Application {
     pub compose_host_access: bool,
     /// Managed database started next to the app: "postgres", "mysql" or "mariadb".
     pub database_kind: Option<String>,
+    /// When to back up automatically (cron expression). None = off.
+    pub backup_schedule: Option<String>,
+    /// How many automatic backups to keep.
+    pub backup_keep: u32,
 }
 
 impl Application {
@@ -104,6 +108,24 @@ pub struct ScheduledJob {
     pub enabled: i32,
     pub last_run_at: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, FromRow)]
+pub struct Backup {
+    pub id: String,
+    pub application_id: String,
+    /// "manual", "scheduled" or "before_restore"
+    pub kind: String,
+    /// "running", "success" or "failed"
+    pub status: String,
+    pub error: Option<String>,
+    pub size: i64,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    /// Of the last restore: "running", "success" or "failed"
+    pub restore_status: Option<String>,
+    pub restore_error: Option<String>,
+    pub restored_at: Option<String>,
 }
 
 /// An application as listed on the proxy overview.
