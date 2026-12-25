@@ -1,8 +1,8 @@
 use chrono::Utc;
 
-use crate::{AppResult, Error};
+use crate::AppResult;
 
-use super::Database;
+use super::{Database, ProjectMember};
 
 impl Database {
     /// Project IDs the user is explicitly a member of. Empty if user has no rows (then they use global role).
@@ -12,8 +12,7 @@ impl Database {
         )
         .bind(user_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -29,8 +28,7 @@ impl Database {
         .bind(user_id)
         .bind(project_id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(row)
     }
 
@@ -49,8 +47,7 @@ impl Database {
         .bind(role)
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -59,20 +56,18 @@ impl Database {
             .bind(user_id)
             .bind(project_id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
     /// List project members for a project (user_id, role).
-    pub async fn list_project_members(&self, project_id: &str) -> AppResult<Vec<(String, String)>> {
-        let rows = sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, role FROM project_members WHERE project_id = ?1 ORDER BY user_id",
+    pub async fn list_project_members(&self, project_id: &str) -> AppResult<Vec<ProjectMember>> {
+        Ok(sqlx::query_as(
+            "SELECT m.user_id, u.username, m.role FROM project_members m \
+             JOIN users u ON u.id = m.user_id WHERE m.project_id = ?1 ORDER BY u.username",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(rows)
+        .await?)
     }
 }

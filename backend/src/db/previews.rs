@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
 
 use crate::{AppResult, Error};
@@ -24,8 +26,7 @@ impl Database {
         .bind(expires_at)
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -35,8 +36,7 @@ impl Database {
         )
         .bind(app_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -46,8 +46,7 @@ impl Database {
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
+        .await?
         .ok_or_else(|| Error::NotFound(format!("Preview {} not found", id)))
     }
 
@@ -57,8 +56,7 @@ impl Database {
         )
         .bind(url)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(row)
     }
 
@@ -77,8 +75,7 @@ impl Database {
         .bind(status)
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -87,69 +84,37 @@ impl Database {
             .bind(status)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
-    /// All ports in use by applications (primary + staging) and previews.
-    pub async fn get_used_host_ports(&self) -> AppResult<Vec<u16>> {
-        let app_primary: Vec<i32> = sqlx::query_scalar("SELECT port FROM applications")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        let app_staging: Vec<Option<i32>> = sqlx::query_scalar(
-            "SELECT port_staging FROM applications WHERE port_staging IS NOT NULL",
+    /// Host ports reserved by applications (both slots) and previews.
+    pub async fn get_used_host_ports(&self) -> AppResult<HashSet<u16>> {
+        let ports: Vec<u16> = sqlx::query_scalar(
+            "SELECT port_primary FROM applications \
+             UNION SELECT port_staging FROM applications \
+             UNION SELECT port FROM applications WHERE build_type = 'docker_compose' \
+             UNION SELECT host_port FROM preview_environments WHERE host_port IS NOT NULL",
         )
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        let preview_ports: Vec<Option<i32>> = sqlx::query_scalar(
-            "SELECT host_port FROM preview_environments WHERE host_port IS NOT NULL",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        let mut used: Vec<u16> = app_primary
-            .into_iter()
-            .map(|p| p as u16)
-            .chain(app_staging.into_iter().filter_map(|p| p.map(|x| x as u16)))
-            .chain(
-                preview_ports
-                    .into_iter()
-                    .filter_map(|p| p.map(|x| x as u16)),
-            )
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        Ok(used)
+        .await?;
+        Ok(ports.into_iter().collect())
     }
 
     pub async fn delete_preview(&self, id: &str) -> AppResult<()> {
         sqlx::query("DELETE FROM preview_environments WHERE id = ?1")
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
-    pub async fn cleanup_expired_previews(&self) -> AppResult<Vec<String>> {
-        let now = Utc::now().to_rfc3339();
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM preview_environments WHERE expires_at IS NOT NULL AND expires_at < ?1",
+    pub async fn get_expired_previews(&self) -> AppResult<Vec<PreviewEnvironment>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM preview_environments WHERE expires_at IS NOT NULL AND expires_at < ?1",
         )
-        .bind(&now)
+        .bind(Utc::now().to_rfc3339())
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        for id in &ids {
-            sqlx::query("DELETE FROM preview_environments WHERE id = ?1")
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(Error::from)?;
-        }
-        Ok(ids)
+        .await?)
     }
 }

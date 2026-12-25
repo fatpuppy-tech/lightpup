@@ -2,155 +2,116 @@ use chrono::Utc;
 
 use crate::{AppResult, Error};
 
-use super::rows::application_from_row;
-use super::{Application, Database, ProxyAppRow};
+use super::{json_ids, Application, Database, ProxyApp};
 
 impl Database {
-    pub async fn create_application(
-        &self,
-        id: &str,
-        project_id: &str,
-        name: &str,
-        domain: Option<&str>,
-        image: &str,
-        port: u16,
-        port_staging: u16,
-        repo_url: Option<&str>,
-        repo_branch: Option<&str>,
-        dockerfile_path: Option<&str>,
-        dockerfile_content: Option<&str>,
-        docker_compose_content: Option<&str>,
-        build_type: &str,
-        node_id: Option<&str>,
-    ) -> AppResult<()> {
+    /// Insert an application together with its default environment.
+    pub async fn create_application(&self, app: &Application) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
-        let mut tx = self.pool.begin().await.map_err(Error::from)?;
-
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO applications (id, project_id, name, domain, image, port, port_staging, live_slot, status, created_at, updated_at, repo_url, repo_branch, dockerfile_path, dockerfile_content, docker_compose_content, build_type, node_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'primary', 'stopped', ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO applications (id, project_id, name, domain, image, port, port_primary, \
+             port_staging, repo_url, repo_branch, dockerfile_path, dockerfile_content, \
+             docker_compose_content, build_type, node_id, health_path, health_timeout_secs, \
+             volumes, database_kind, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19, ?20, ?20)",
         )
-        .bind(id)
-        .bind(project_id)
-        .bind(name)
-        .bind(domain)
-        .bind(image)
-        .bind(port as i32)
-        .bind(port_staging as i32)
-        .bind(&now)
-        .bind(repo_url)
-        .bind(repo_branch)
-        .bind(dockerfile_path)
-        .bind(dockerfile_content)
-        .bind(docker_compose_content)
-        .bind(build_type)
-        .bind(node_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(Error::from)?;
-
-        let app_env_id = uuid::Uuid::new_v4().to_string();
-        let db_env_vars = "{}".to_string();
-        sqlx::query(
-            "INSERT INTO application_environments (id, application_id, name, env_vars, is_default, created_at) VALUES (?1, ?2, 'production', ?3, 1, ?4)",
-        )
-        .bind(&app_env_id)
-        .bind(id)
-        .bind(&db_env_vars)
+        .bind(&app.id)
+        .bind(&app.project_id)
+        .bind(&app.name)
+        .bind(&app.domain)
+        .bind(&app.image)
+        .bind(app.port)
+        .bind(app.port_primary)
+        .bind(app.port_staging)
+        .bind(&app.repo_url)
+        .bind(&app.repo_branch)
+        .bind(&app.dockerfile_path)
+        .bind(&app.dockerfile_content)
+        .bind(&app.docker_compose_content)
+        .bind(&app.build_type)
+        .bind(&app.node_id)
+        .bind(&app.health_path)
+        .bind(app.health_timeout_secs)
+        .bind(&app.volumes)
+        .bind(&app.database_kind)
         .bind(&now)
         .execute(&mut *tx)
-        .await
-        .map_err(Error::from)?;
+        .await?;
+        sqlx::query(
+            "INSERT INTO application_environments (id, application_id, name, is_default, created_at) \
+             VALUES (?1, ?2, 'production', 1, ?3)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&app.id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 
-        tx.commit().await.map_err(Error::from)?;
+    /// Save the user-editable fields. Slot, status and live deployment have their own setters.
+    pub async fn update_application(&self, app: &Application) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE applications SET name = ?2, domain = ?3, image = ?4, port = ?5, repo_url = ?6, \
+             repo_branch = ?7, dockerfile_path = ?8, dockerfile_content = ?9, \
+             docker_compose_content = ?10, build_type = ?11, node_id = ?12, health_path = ?13, \
+             health_timeout_secs = ?14, volumes = ?15, updated_at = ?16 WHERE id = ?1",
+        )
+        .bind(&app.id)
+        .bind(&app.name)
+        .bind(&app.domain)
+        .bind(&app.image)
+        .bind(app.port)
+        .bind(&app.repo_url)
+        .bind(&app.repo_branch)
+        .bind(&app.dockerfile_path)
+        .bind(&app.dockerfile_content)
+        .bind(&app.docker_compose_content)
+        .bind(&app.build_type)
+        .bind(&app.node_id)
+        .bind(&app.health_path)
+        .bind(app.health_timeout_secs)
+        .bind(&app.volumes)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     pub async fn get_applications(&self, project_id: &str) -> AppResult<Vec<Application>> {
-        let rows = sqlx::query("SELECT * FROM applications WHERE project_id = ?1")
-            .bind(project_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(Error::from)?;
-        Ok(rows.into_iter().map(application_from_row).collect())
+        Ok(
+            sqlx::query_as("SELECT * FROM applications WHERE project_id = ?1 ORDER BY created_at")
+                .bind(project_id)
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     pub async fn get_application(&self, id: &str) -> AppResult<Application> {
-        let row = sqlx::query("SELECT * FROM applications WHERE id = ?1")
+        sqlx::query_as("SELECT * FROM applications WHERE id = ?1")
             .bind(id)
             .fetch_optional(&self.pool)
-            .await
-            .map_err(Error::from)?
-            .ok_or_else(|| Error::NotFound(format!("Application {} not found", id)))?;
-        Ok(application_from_row(row))
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("Application {id} not found")))
     }
 
-    pub async fn get_application_by_domain(&self, domain: &str) -> AppResult<Application> {
-        let row = sqlx::query("SELECT * FROM applications WHERE domain = ?1")
-            .bind(domain)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(Error::from)?
-            .ok_or_else(|| {
-                Error::NotFound(format!("Application for domain {} not found", domain))
-            })?;
-        Ok(application_from_row(row))
-    }
-
-    pub async fn update_application(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        image: Option<&str>,
-        port: Option<u16>,
-        domain: Option<&str>,
-        repo_url: Option<&str>,
-        repo_branch: Option<&str>,
-        dockerfile_path: Option<&str>,
-        dockerfile_content: Option<&str>,
-        docker_compose_content: Option<&str>,
-        build_type: Option<&str>,
-        node_id: Option<Option<&str>>,
-        health_path: Option<Option<&str>>,
-        health_timeout_secs: Option<Option<i32>>,
-    ) -> AppResult<()> {
-        let now = Utc::now().to_rfc3339();
-        let update_node_id = i32::from(node_id.is_some());
-        let node_id_value = node_id.and_then(|x| x);
-        let update_health = i32::from(health_path.is_some());
-        let update_timeout = i32::from(health_timeout_secs.is_some());
-        sqlx::query(
-            "UPDATE applications SET name = COALESCE(?1, name), image = COALESCE(?2, image), port = COALESCE(?3, port), domain = COALESCE(?4, domain), repo_url = COALESCE(?5, repo_url), repo_branch = COALESCE(?6, repo_branch), dockerfile_path = COALESCE(?7, dockerfile_path), dockerfile_content = COALESCE(?8, dockerfile_content), docker_compose_content = COALESCE(?9, docker_compose_content), build_type = COALESCE(?10, build_type), node_id = CASE WHEN ?11 THEN ?12 ELSE node_id END, health_path = CASE WHEN ?13 THEN ?14 ELSE health_path END, health_timeout_secs = CASE WHEN ?15 THEN ?16 ELSE health_timeout_secs END, updated_at = ?17 WHERE id = ?18",
+    pub async fn get_application_by_domain(&self, domain: &str) -> AppResult<Option<Application>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM applications WHERE domain = ?1 COLLATE NOCASE")
+                .bind(domain)
+                .fetch_optional(&self.pool)
+                .await?,
         )
-        .bind(name)
-        .bind(image)
-        .bind(port.map(i32::from))
-        .bind(domain)
-        .bind(repo_url)
-        .bind(repo_branch)
-        .bind(dockerfile_path)
-        .bind(dockerfile_content)
-        .bind(docker_compose_content)
-        .bind(build_type)
-        .bind(update_node_id)
-        .bind(node_id_value)
-        .bind(update_health)
-        .bind(health_path.and_then(|x| x))
-        .bind(update_timeout)
-        .bind(health_timeout_secs.and_then(|x| x))
-        .bind(&now)
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(())
     }
 
     pub async fn delete_application(&self, id: &str) -> AppResult<()> {
         sqlx::query("DELETE FROM applications WHERE id = ?1")
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -159,8 +120,7 @@ impl Database {
             .bind(status)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -180,24 +140,34 @@ impl Database {
         .bind(&now)
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
-    /// List applications with env/project names for proxy dashboard.
-    pub async fn get_proxy_apps(&self) -> AppResult<Vec<ProxyAppRow>> {
-        let rows = sqlx::query_as::<_, ProxyAppRow>(
-            "SELECT a.id, a.name, a.domain, a.port, a.status, ae.name AS environment_name, p.name AS project_name \
+    /// Mark a deployment live on targets without blue-green slots.
+    pub async fn set_live_deployment(&self, id: &str, deployment_id: &str) -> AppResult<()> {
+        sqlx::query("UPDATE applications SET live_deployment_id = ?1 WHERE id = ?2")
+            .bind(deployment_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Applications for the proxy overview, limited to `project_ids` (`None` means all projects).
+    pub async fn get_proxy_apps(&self, project_ids: Option<&[String]>) -> AppResult<Vec<ProxyApp>> {
+        Ok(sqlx::query_as(
+            "SELECT a.id, a.name, a.domain, a.port, a.status, p.name AS project_name, \
+                    COALESCE(e.name, '') AS environment_name \
              FROM applications a \
              JOIN projects p ON a.project_id = p.id \
-             LEFT JOIN application_environments ae ON a.id = ae.application_id AND ae.is_default = 1 \
+             LEFT JOIN application_environments e ON a.id = e.application_id AND e.is_default = 1 \
+             WHERE ?1 IS NULL OR a.project_id IN (SELECT value FROM json_each(?1)) \
              ORDER BY a.created_at DESC LIMIT 100",
         )
+        .bind(json_ids(project_ids))
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(rows)
+        .await?)
     }
 
     /// Applications built from `repo` (`owner/name`) at `branch`.

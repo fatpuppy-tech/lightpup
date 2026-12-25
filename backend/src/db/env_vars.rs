@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use crate::{AppResult, Error};
 
-use super::Database;
+use super::{Application, Database};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -15,8 +17,7 @@ impl Database {
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(key, value)| EnvVar { key, value })
@@ -32,8 +33,7 @@ impl Database {
         .bind(key)
         .bind(value)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -42,8 +42,7 @@ impl Database {
             .bind(project_id)
             .bind(key)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         if r.rows_affected() == 0 {
             return Err(Error::NotFound(format!("project env key {}", key)));
         }
@@ -56,8 +55,7 @@ impl Database {
         )
         .bind(application_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(key, value)| EnvVar { key, value })
@@ -78,8 +76,7 @@ impl Database {
         .bind(key)
         .bind(value)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -88,43 +85,45 @@ impl Database {
             .bind(application_id)
             .bind(key)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         if r.rows_affected() == 0 {
             return Err(Error::NotFound(format!("application env key {}", key)));
         }
         Ok(())
     }
 
-    /// Collect all env vars for a deployment: project env first, then app env, then app_environment vars.
-    pub async fn get_deploy_env(&self, application_id: &str) -> AppResult<Vec<String>> {
-        let project_id = match self.get_project_id_for_application(application_id).await? {
-            Some(p) => p,
-            None => return Ok(Vec::new()),
-        };
-        let project_vars = self.list_project_env(&project_id).await?;
-        let app_vars = self.list_application_env(application_id).await?;
-
-        let app_envs = self.list_app_environments(application_id).await?;
-        let default_app_env = app_envs.iter().find(|e| e.is_default);
-
-        let mut by_key: std::collections::HashMap<String, String> =
-            project_vars.into_iter().map(|e| (e.key, e.value)).collect();
-        for e in app_vars {
-            by_key.insert(e.key, e.value);
+    /// Environment of a deployed container, sorted by name. Later sources override earlier ones:
+    /// project, application, then the application's default environment.
+    pub async fn get_deploy_env(&self, app: &Application) -> AppResult<BTreeMap<String, String>> {
+        let mut env = BTreeMap::new();
+        for var in self.list_project_env(&app.project_id).await? {
+            env.insert(var.key, var.value);
         }
-        if let Some(env) = default_app_env {
-            if let Ok(vars) = serde_json::from_str::<serde_json::Value>(&env.env_vars) {
-                if let Some(obj) = vars.as_object() {
-                    for (k, v) in obj {
-                        by_key.insert(k.clone(), v.as_str().unwrap_or("").to_string());
-                    }
-                }
-            }
+        for var in self.list_application_env(&app.id).await? {
+            env.insert(var.key, var.value);
         }
-        Ok(by_key
-            .into_iter()
-            .map(|(k, v)| format!("{}={}", k, v))
-            .collect())
+        let environments = self.list_app_environments(&app.id).await?;
+        if let Some(default) = environments.iter().find(|e| e.is_default) {
+            env.extend(parse_env_json(&default.env_vars)?);
+        }
+        Ok(env)
     }
+}
+
+/// Parse the `{"KEY": "value"}` object of an application environment. Numbers and booleans are
+/// accepted and kept as written.
+pub fn parse_env_json(json: &str) -> AppResult<BTreeMap<String, String>> {
+    let vars: BTreeMap<String, serde_json::Value> = serde_json::from_str(json)
+        .map_err(|_| Error::InvalidInput("env_vars must be a JSON object".into()))?;
+    vars.into_iter()
+        .map(|(key, value)| match value {
+            serde_json::Value::String(s) => Ok((key, s)),
+            v @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_)) => {
+                Ok((key, v.to_string()))
+            }
+            _ => Err(Error::InvalidInput(format!(
+                "env_vars: {key} must be a string, number or boolean"
+            ))),
+        })
+        .collect()
 }

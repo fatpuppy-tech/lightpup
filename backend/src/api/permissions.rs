@@ -1,223 +1,214 @@
-//! Centralized permission handling.
+//! Who may do what.
 //!
 //! **Roles (global):**
-//! - **admin**: Full access; manage users, invites, all projects/servers.
-//! - **member**: Deploy, create/edit/delete projects, environments, applications, servers, cron, previews. Cannot manage users/invites.
-//! - **viewer**: Read-only; cannot mutate any resource.
+//! - **admin**: everything, in every project.
+//! - **member**: create projects, manage servers, use the terminal. In projects: see below.
+//! - **viewer**: read-only.
 //!
-//! **Resource-scoped (optional):**
-//! - **Global admin**: sees and can act on all projects.
-//! - **Everyone else**: can only see and act on projects they are a member of (project_members with viewer/member/admin). Users with no project_members rows see no projects.
+//! **Projects:** everyone but a global admin only sees projects they are a member of, and their
+//! role *in that project* decides what they can change. Creating a project makes you its admin.
+//!
+//! **Permissions** (`user_permissions`) add single abilities on top of a user's role.
 
 use crate::api::auth::CurrentUser;
-use crate::api::error::{error_response, not_found};
-use crate::AppState;
-use axum::{
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
-};
+use crate::db::Application;
+use crate::{AppResult, AppState, Error};
 
-/// Role names used in DB and API.
 pub mod roles {
     pub const ADMIN: &str = "admin";
     pub const MEMBER: &str = "member";
     pub const VIEWER: &str = "viewer";
 }
 
-/// Fine-grained permission keys (stored in user_permissions). Additive to role.
+/// Keys stored in `user_permissions`.
 pub mod permission_keys {
-    /// Can open server terminal (local or SSH).
+    /// Open a shell on a server.
     pub const TERMINAL: &str = "terminal";
-    /// Can create, edit, and delete servers.
+    /// Create, edit and delete servers.
     pub const MANAGE_SERVERS: &str = "manage_servers";
-    /// Can trigger deployments (for viewers; members already can).
+    /// Trigger deployments in visible projects.
     pub const DEPLOY: &str = "deploy";
-    /// Can create, edit, delete projects and environments.
+    /// Create projects, and edit visible ones.
     pub const MANAGE_PROJECTS: &str = "manage_projects";
-    /// Can add/remove project members (project-level; global admin always can).
+    /// Add and remove members of visible projects.
     pub const MANAGE_MEMBERS: &str = "manage_members";
+
+    pub const ALL: [&str; 5] = [
+        TERMINAL,
+        MANAGE_SERVERS,
+        DEPLOY,
+        MANAGE_PROJECTS,
+        MANAGE_MEMBERS,
+    ];
 }
 
-/// Returns true if the user can manage users and invites (admin only).
-pub fn can_manage_users(user: &CurrentUser) -> bool {
-    user.role == roles::ADMIN
+fn forbidden<T>(message: &str) -> AppResult<T> {
+    Err(Error::Forbidden(message.into()))
 }
 
-/// Returns true if the user can perform mutations (create/update/delete) on projects, apps, servers, etc.
-pub fn can_mutate_globally(user: &CurrentUser) -> bool {
-    user.role == roles::ADMIN || user.role == roles::MEMBER
+async fn has_permission(state: &AppState, user: &CurrentUser, key: &str) -> AppResult<bool> {
+    let permissions = state.db.get_user_permissions(&user.id).await?;
+    Ok(permissions.iter().any(|p| p == key))
 }
 
-/// Returns true if the user has read-only access globally (viewer).
-pub fn is_viewer(user: &CurrentUser) -> bool {
-    user.role == roles::VIEWER
-}
-
-/// Returns true if the user can use server terminal: admin/member by role, or has "terminal" permission.
-pub async fn can_use_terminal(state: &AppState, user: &CurrentUser) -> Result<bool, Response> {
-    if user.role == roles::ADMIN || user.role == roles::MEMBER {
-        return Ok(true);
+pub fn valid_role(role: Option<&str>) -> AppResult<&str> {
+    match role.map(str::trim).filter(|r| !r.is_empty()) {
+        None => Ok(roles::MEMBER),
+        Some(role) if [roles::ADMIN, roles::MEMBER, roles::VIEWER].contains(&role) => Ok(role),
+        Some(_) => Err(Error::InvalidInput(
+            "Role must be admin, member, or viewer".into(),
+        )),
     }
-    let perms = state
-        .db
-        .get_user_permissions(&user.id)
-        .await
-        .map_err(|_| internal_error())?;
-    Ok(perms.iter().any(|p| p == permission_keys::TERMINAL))
 }
 
-/// Require terminal access. Returns 403 if not allowed.
-pub async fn require_can_use_terminal(
+pub fn require_admin(user: &CurrentUser) -> AppResult<()> {
+    if user.is_admin() {
+        return Ok(());
+    }
+    forbidden("Admin role required")
+}
+
+/// Members and admins, or users with this particular permission.
+async fn require_member_or(
     state: &AppState,
     user: &CurrentUser,
-) -> Result<(), Response> {
-    if can_use_terminal(state, user).await? {
-        Ok(())
-    } else {
-        Err(forbidden("Terminal access is not allowed for your account"))
+    permission: &str,
+    message: &str,
+) -> AppResult<()> {
+    if user.is_admin()
+        || user.role == roles::MEMBER
+        || has_permission(state, user, permission).await?
+    {
+        return Ok(());
     }
+    forbidden(message)
 }
 
-/// Returns true if the user can manage servers: admin/member by role, or has "manage_servers" permission.
-pub async fn can_manage_servers(state: &AppState, user: &CurrentUser) -> Result<bool, Response> {
-    if user.role == roles::ADMIN || user.role == roles::MEMBER {
-        return Ok(true);
-    }
-    let perms = state
-        .db
-        .get_user_permissions(&user.id)
-        .await
-        .map_err(|_| internal_error())?;
-    Ok(perms.iter().any(|p| p == permission_keys::MANAGE_SERVERS))
+pub async fn require_terminal(state: &AppState, user: &CurrentUser) -> AppResult<()> {
+    let message = "Terminal access is not allowed for your account";
+    require_member_or(state, user, permission_keys::TERMINAL, message).await
 }
 
-/// Require server management. Returns 403 if not allowed.
-pub async fn require_can_manage_servers(
-    state: &AppState,
-    user: &CurrentUser,
-) -> Result<(), Response> {
-    if can_manage_servers(state, user).await? {
-        Ok(())
-    } else {
-        Err(forbidden(
-            "Server management is not allowed for your account",
-        ))
-    }
+pub async fn require_manage_servers(state: &AppState, user: &CurrentUser) -> AppResult<()> {
+    let message = "Server management is not allowed for your account";
+    require_member_or(state, user, permission_keys::MANAGE_SERVERS, message).await
 }
 
-/// Require admin. Use for user management, invites. Returns 403 if not admin.
-pub fn require_admin(user: &CurrentUser) -> Result<(), Response> {
-    if !can_manage_users(user) {
-        return Err(forbidden("Admin role required"));
-    }
-    Ok(())
+pub async fn require_create_projects(state: &AppState, user: &CurrentUser) -> AppResult<()> {
+    let message = "Viewer role cannot perform this action";
+    require_member_or(state, user, permission_keys::MANAGE_PROJECTS, message).await
 }
 
-/// Require member or admin (no viewers). Use for any mutation. Returns 403 if viewer.
-pub fn require_member(user: &CurrentUser) -> Result<(), Response> {
-    if !can_mutate_globally(user) {
-        return Err(forbidden("Viewer role cannot perform this action"));
-    }
-    Ok(())
-}
-
-/// Require that the user can mutate the given project: a global admin, or a member of this
-/// project with the member or admin role.
-pub async fn require_can_mutate_project(
+pub async fn require_project_view(
     state: &AppState,
     user: &CurrentUser,
     project_id: &str,
-) -> Result<(), Response> {
-    if user.role == roles::ADMIN {
-        return Ok(());
+) -> AppResult<()> {
+    if user.is_admin() {
+        // Admins may see everything, so "not found" reveals nothing here.
+        return state.db.get_project(project_id).await.map(drop);
     }
-    let project_ids = match state.db.get_project_ids_for_user(&user.id).await {
-        Ok(ids) => ids,
-        Err(_) => return Err(internal_error()),
-    };
-    if !project_ids.iter().any(|id| id.as_str() == project_id) {
-        return Err(forbidden("No access to this project"));
+    match state
+        .db
+        .get_project_member_role(&user.id, project_id)
+        .await?
+    {
+        Some(_) => Ok(()),
+        None => forbidden("No access to this project"),
+    }
+}
+
+/// View access, plus either write access in the project or this particular permission.
+async fn require_project_write_or(
+    state: &AppState,
+    user: &CurrentUser,
+    project_id: &str,
+    permission: &str,
+) -> AppResult<()> {
+    require_project_view(state, user, project_id).await?;
+    if user.is_admin() {
+        return Ok(());
     }
     let role = state
         .db
         .get_project_member_role(&user.id, project_id)
-        .await
-        .ok()
-        .flatten();
-    match role.as_deref() {
-        Some(roles::ADMIN) | Some(roles::MEMBER) => Ok(()),
-        _ => Err(forbidden("No write access to this project")),
+        .await?;
+    if matches!(role.as_deref(), Some(roles::ADMIN | roles::MEMBER))
+        || has_permission(state, user, permission).await?
+    {
+        return Ok(());
     }
+    forbidden("No write access to this project")
 }
 
-/// Require that the user can view the given project (for get/list). Global admin can view all; others must be a project member (viewer/member/admin).
-pub async fn require_can_view_project(
+pub async fn require_project_edit(
     state: &AppState,
     user: &CurrentUser,
     project_id: &str,
-) -> Result<(), Response> {
-    if user.role == roles::ADMIN {
-        return Ok(());
-    }
-    let project_ids = match state.db.get_project_ids_for_user(&user.id).await {
-        Ok(ids) => ids,
-        Err(_) => return Err(internal_error()),
-    };
-    if project_ids.iter().any(|id| id.as_str() == project_id) {
-        return Ok(());
-    }
-    Err(forbidden("No access to this project"))
+) -> AppResult<()> {
+    require_project_write_or(state, user, project_id, permission_keys::MANAGE_PROJECTS).await
 }
 
-/// Require view access to the project that owns the application.
-pub async fn require_can_view_application(
+/// Global admins, admins of the project, and holders of the permission.
+pub async fn require_project_members_edit(
     state: &AppState,
     user: &CurrentUser,
-    application_id: &str,
-) -> Result<(), Response> {
-    match state
-        .db
-        .get_project_id_for_application(application_id)
-        .await
-    {
-        Ok(Some(project_id)) => require_can_view_project(state, user, &project_id).await,
-        Ok(None) => Err(not_found("Application not found").into_response()),
-        Err(e) => Err(error_response(&e).into_response()),
+    project_id: &str,
+) -> AppResult<()> {
+    require_project_view(state, user, project_id).await?;
+    if user.is_admin() || has_permission(state, user, permission_keys::MANAGE_MEMBERS).await? {
+        return Ok(());
     }
+    let role = state
+        .db
+        .get_project_member_role(&user.id, project_id)
+        .await?;
+    if role.as_deref() == Some(roles::ADMIN) {
+        return Ok(());
+    }
+    forbidden("Only project admins can manage members")
 }
 
-/// Filter project IDs to those the user is allowed to see. Returns None for "all" (global admin only); otherwise Some(ids), which may be empty if the user has no project memberships.
+/// The application, if the user may see it.
+pub async fn viewable_app(
+    state: &AppState,
+    user: &CurrentUser,
+    app_id: &str,
+) -> AppResult<Application> {
+    let app = state.db.get_application(app_id).await?;
+    require_project_view(state, user, &app.project_id).await?;
+    Ok(app)
+}
+
+/// The application, if the user may change it.
+pub async fn editable_app(
+    state: &AppState,
+    user: &CurrentUser,
+    app_id: &str,
+) -> AppResult<Application> {
+    let app = state.db.get_application(app_id).await?;
+    require_project_edit(state, user, &app.project_id).await?;
+    Ok(app)
+}
+
+/// The application, if the user may deploy it.
+pub async fn deployable_app(
+    state: &AppState,
+    user: &CurrentUser,
+    app_id: &str,
+) -> AppResult<Application> {
+    let app = state.db.get_application(app_id).await?;
+    require_project_write_or(state, user, &app.project_id, permission_keys::DEPLOY).await?;
+    Ok(app)
+}
+
+/// Projects the user may see; `None` means all of them.
 pub async fn visible_project_ids(
     state: &AppState,
-    user_id: &str,
-    user_role: &str,
-) -> Option<Vec<String>> {
-    if user_role == roles::ADMIN {
-        return None; // See all
+    user: &CurrentUser,
+) -> AppResult<Option<Vec<String>>> {
+    if user.is_admin() {
+        return Ok(None);
     }
-    // On a database error show nothing rather than everything.
-    Some(
-        state
-            .db
-            .get_project_ids_for_user(user_id)
-            .await
-            .unwrap_or_default(),
-    )
-}
-
-fn forbidden(message: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(serde_json::json!({ "error": message })),
-    )
-        .into_response()
-}
-
-fn internal_error() -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "error": "Permission check failed" })),
-    )
-        .into_response()
+    Ok(Some(state.db.get_project_ids_for_user(&user.id).await?))
 }

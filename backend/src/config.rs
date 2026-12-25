@@ -11,7 +11,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Built frontend served under `/ui` (`LIGHTPUP_UI_DIR`).
     pub ui_dir: PathBuf,
-    /// Public dashboard URL used in invite links (`LIGHTPUP_APP_URL`).
+    /// Public dashboard URL for invite links, OAuth and webhooks (`LIGHTPUP_APP_URL`).
     pub app_url: String,
 }
 
@@ -43,7 +43,7 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("../frontend/dist")),
             app_url: var("LIGHTPUP_APP_URL")
-                .unwrap_or_else(|| "http://localhost:5173".to_string())
+                .unwrap_or_else(|| format!("http://localhost:{port}"))
                 .trim_end_matches('/')
                 .to_string(),
         })

@@ -1,473 +1,270 @@
-use crate::AppResult;
+//! Thin wrapper around the local Docker daemon.
+
+use std::collections::{BTreeMap, HashMap};
+
 use bollard::container::{
-    Config, CreateContainerOptions, ListContainersOptions, RemoveContainerOptions,
-    StartContainerOptions, StopContainerOptions,
+    Config, CreateContainerOptions, LogsOptions, NetworkingConfig, RemoveContainerOptions,
+    StopContainerOptions,
 };
-use bollard::image::CreateImageOptions;
+use bollard::errors::Error as DockerError;
+use bollard::image::{CreateImageOptions, ListImagesOptions, RemoveImageOptions};
+use bollard::network::CreateNetworkOptions;
+use bollard::service::{
+    EndpointSettings, HealthConfig, HostConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
+};
 use bollard::Docker;
 use futures_util::StreamExt;
-use std::collections::HashMap;
+
+use crate::AppResult;
 
 pub struct DockerManager {
     client: Docker,
 }
 
+/// Everything needed to run one container. Unset fields mean "Docker's default".
+#[derive(Debug, Default)]
+pub struct ContainerSpec {
+    pub name: String,
+    pub image: String,
+    /// `(host, container)`
+    pub port: Option<(u16, u16)>,
+    pub env: BTreeMap<String, String>,
+    /// `(named volume, path in container)`
+    pub volumes: Vec<(String, String)>,
+    pub network: String,
+    /// Extra DNS name on the network.
+    pub alias: Option<String>,
+    /// Shell command Docker runs every few seconds to decide whether the container is healthy.
+    pub health_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerState {
+    Missing,
+    Stopped,
+    Running,
+    /// Running, and its health command succeeds.
+    Healthy,
+}
+
+fn ignore_missing<T: Default>(result: Result<T, DockerError>) -> AppResult<T> {
+    match result {
+        Err(DockerError::DockerResponseServerError {
+            status_code: 404, ..
+        }) => Ok(T::default()),
+        // 304: already started / already stopped
+        Err(DockerError::DockerResponseServerError {
+            status_code: 304, ..
+        }) => Ok(T::default()),
+        other => Ok(other?),
+    }
+}
+
 impl DockerManager {
     pub async fn new() -> AppResult<Self> {
-        let client = Docker::connect_with_local_defaults()
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        client
-            .ping()
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
+        let client = Docker::connect_with_local_defaults()?;
+        client.ping().await?;
         tracing::info!("Docker connected successfully");
         Ok(Self { client })
     }
 
-    pub async fn list_containers(&self, all: bool) -> AppResult<Vec<Container>> {
-        let options = ListContainersOptions::<String> {
-            all,
-            ..Default::default()
-        };
+    /// Create and start a container, replacing any existing one with the same name.
+    pub async fn run(&self, spec: &ContainerSpec) -> AppResult<String> {
+        self.ensure_network(&spec.network).await?;
+        self.remove_container(&spec.name).await?;
 
-        let containers = self
-            .client
-            .list_containers(Some(options))
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        Ok(containers
-            .into_iter()
-            .map(|c| Container {
-                id: c.id.unwrap_or_default(),
-                name: c
-                    .names
-                    .unwrap_or_default()
-                    .first()
-                    .cloned()
-                    .unwrap_or_default()
-                    .trim_start_matches('/')
-                    .to_string(),
-                status: c.state.unwrap_or_default(),
-                image: c.image.unwrap_or_default(),
-            })
-            .collect())
-    }
-
-    pub async fn start_container(&self, id: &str) -> AppResult<()> {
-        self.client
-            .start_container(id, None::<StartContainerOptions<String>>)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn create_and_start_container(
-        &self,
-        name: &str,
-        image: &str,
-        host_port: u16,
-        container_port: u16,
-    ) -> AppResult<String> {
-        let mut logs = String::new();
-        self.create_and_start_container_with_env(
-            name,
-            image,
-            host_port,
-            container_port,
-            &[],
-            &mut logs,
-        )
-        .await
-    }
-
-    /// Like create_and_start_container but with env vars (KEY=VALUE strings).
-    /// Includes pull logs in the provided logs string.
-    pub async fn create_and_start_container_with_env(
-        &self,
-        name: &str,
-        image: &str,
-        host_port: u16,
-        container_port: u16,
-        env: &[String],
-        logs: &mut String,
-    ) -> AppResult<String> {
-        self.pull_image(image, logs).await?;
-
-        let _ = self
-            .client
-            .remove_container(
-                name,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await;
-
-        let container_port_str = format!("{}/tcp", container_port);
         let mut exposed_ports = HashMap::new();
-        exposed_ports.insert(container_port_str.clone(), HashMap::new());
-
         let mut port_bindings = HashMap::new();
-        port_bindings.insert(
-            container_port_str,
-            Some(vec![bollard::service::PortBinding {
-                host_ip: Some("0.0.0.0".to_string()),
-                host_port: Some(host_port.to_string()),
-            }]),
-        );
-
-        let container_config = Config {
-            image: Some(image.to_string()),
-            env: Some(env.to_vec()),
+        if let Some((host, container)) = spec.port {
+            let key = format!("{container}/tcp");
+            exposed_ports.insert(key.clone(), HashMap::new());
+            port_bindings.insert(
+                key,
+                Some(vec![PortBinding {
+                    host_ip: Some("0.0.0.0".into()),
+                    host_port: Some(host.to_string()),
+                }]),
+            );
+        }
+        let second = 1_000_000_000;
+        let config = Config {
+            image: Some(spec.image.clone()),
+            env: Some(spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
             exposed_ports: Some(exposed_ports),
-            host_config: Some(bollard::service::HostConfig {
-                port_bindings: Some(port_bindings),
+            healthcheck: spec.health_command.as_ref().map(|command| HealthConfig {
+                test: Some(vec!["CMD-SHELL".into(), command.clone()]),
+                interval: Some(3 * second),
+                timeout: Some(5 * second),
+                retries: Some(20),
                 ..Default::default()
+            }),
+            host_config: Some(HostConfig {
+                port_bindings: Some(port_bindings),
+                binds: Some(
+                    spec.volumes
+                        .iter()
+                        .map(|(name, path)| format!("{name}:{path}"))
+                        .collect(),
+                ),
+                network_mode: Some(spec.network.clone()),
+                restart_policy: Some(RestartPolicy {
+                    name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+                    maximum_retry_count: None,
+                }),
+                ..Default::default()
+            }),
+            networking_config: Some(NetworkingConfig {
+                endpoints_config: HashMap::from([(
+                    spec.network.clone(),
+                    EndpointSettings {
+                        aliases: spec.alias.clone().map(|a| vec![a]),
+                        ..Default::default()
+                    },
+                )]),
             }),
             ..Default::default()
         };
-
         let options = CreateContainerOptions {
-            name: name.to_string(),
+            name: spec.name.clone(),
             platform: None,
         };
-
-        let response = self
+        let id = self
             .client
-            .create_container(Some(options), container_config)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        self.client
-            .start_container(&response.id, None::<StartContainerOptions<String>>)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        Ok(response.id)
+            .create_container(Some(options), config)
+            .await?
+            .id;
+        self.start_container(&id).await?;
+        Ok(id)
     }
 
-    pub async fn stop_container(&self, id: &str) -> AppResult<()> {
-        self.client
-            .stop_container(id, Some(StopContainerOptions { t: 10 }))
+    async fn ensure_network(&self, name: &str) -> AppResult<()> {
+        if self
+            .client
+            .inspect_network::<String>(name, None)
             .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn remove_container(&self, id: &str) -> AppResult<()> {
-        self.client
-            .remove_container(
-                id,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn pull_image(&self, image: &str, logs: &mut String) -> AppResult<()> {
-        if self.client.inspect_image(image).await.is_ok() {
-            logs.push_str(&format!(
-                "[{}] Image {} found locally, skipping pull\n",
-                chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-                image
-            ));
+            .is_ok()
+        {
             return Ok(());
         }
+        let options = CreateNetworkOptions {
+            name,
+            driver: "bridge",
+            ..Default::default()
+        };
+        self.client.create_network(options).await?;
+        Ok(())
+    }
 
-        logs.push_str(&format!(
-            "[{}] Pulling image: {}\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-            image
-        ));
+    pub async fn start_container(&self, name: &str) -> AppResult<()> {
+        match self.client.start_container::<String>(name, None).await {
+            Err(DockerError::DockerResponseServerError {
+                status_code: 304, ..
+            }) => Ok(()),
+            other => Ok(other?),
+        }
+    }
 
+    /// Stop a container; fine if it does not exist or is already stopped.
+    pub async fn stop_container(&self, name: &str) -> AppResult<()> {
+        let options = StopContainerOptions { t: 10 };
+        ignore_missing(self.client.stop_container(name, Some(options)).await)
+    }
+
+    /// Remove a container, running or not; fine if it does not exist. Named volumes are kept.
+    pub async fn remove_container(&self, name: &str) -> AppResult<()> {
+        let options = RemoveContainerOptions {
+            force: true,
+            ..Default::default()
+        };
+        ignore_missing(self.client.remove_container(name, Some(options)).await)
+    }
+
+    pub async fn container_state(&self, name: &str) -> AppResult<ContainerState> {
+        let info = ignore_missing(self.client.inspect_container(name, None).await)?;
+        let Some(state) = info.state else {
+            return Ok(ContainerState::Missing);
+        };
+        // A crash-looping container is briefly "running" between restarts.
+        if state.running != Some(true) || state.restarting == Some(true) {
+            return Ok(ContainerState::Stopped);
+        }
+        let health = state.health.and_then(|h| h.status);
+        Ok(match health.map(|h| h.to_string()).as_deref() {
+            Some("healthy") => ContainerState::Healthy,
+            _ => ContainerState::Running,
+        })
+    }
+
+    /// How often Docker had to restart the container because it exited.
+    pub async fn restart_count(&self, name: &str) -> AppResult<i64> {
+        let info = ignore_missing(self.client.inspect_container(name, None).await)?;
+        Ok(info.restart_count.unwrap_or(0))
+    }
+
+    /// The last `tail` lines the container wrote to stdout and stderr.
+    pub async fn container_logs(&self, name: &str, tail: usize) -> AppResult<String> {
+        let options = LogsOptions::<String> {
+            stdout: true,
+            stderr: true,
+            tail: tail.to_string(),
+            ..Default::default()
+        };
+        let mut stream = self.client.logs(name, Some(options));
+        let mut out = String::new();
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => out.push_str(&chunk.to_string()),
+                Err(DockerError::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn image_exists(&self, image: &str) -> bool {
+        self.client.inspect_image(image).await.is_ok()
+    }
+
+    pub async fn pull_image(&self, image: &str) -> AppResult<()> {
         let options = CreateImageOptions {
             from_image: image,
             ..Default::default()
         };
-
         let mut stream = self.client.create_image(Some(options), None, None);
-
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(info) => {
-                    if let Some(status) = info.status {
-                        logs.push_str(&format!(
-                            "[{}] Pull: {}\n",
-                            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-                            status
-                        ));
-                    }
-                }
-                Err(e) => return Err(crate::Error::Docker(e.to_string())),
-            }
+        while let Some(progress) = stream.next().await {
+            progress?;
         }
-
         Ok(())
     }
 
-    pub async fn deploy(&self, config: &ContainerConfig) -> AppResult<String> {
-        let mut logs = String::new();
-        self.pull_image(&config.image, &mut logs).await?;
+    /// An immutable reference (`nginx@sha256:...`) for a pulled image, so it can be run again after
+    /// its tag has moved on.
+    pub async fn image_digest(&self, image: &str) -> Option<String> {
+        let info = self.client.inspect_image(image).await.ok()?;
+        info.repo_digests?.into_iter().next()
+    }
 
-        // Remove existing container with the same name so we can create a new one (redeploy).
-        let _ = self
-            .client
-            .remove_container(
-                &config.name,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await;
-
-        let container_port_str = format!("{}/tcp", config.container_port);
-        let mut exposed_ports = HashMap::new();
-        exposed_ports.insert(container_port_str.clone(), HashMap::new());
-
-        let mut port_bindings = HashMap::new();
-        port_bindings.insert(
-            container_port_str,
-            Some(vec![bollard::service::PortBinding {
-                host_ip: Some("0.0.0.0".to_string()),
-                host_port: Some(config.host_port.to_string()),
-            }]),
-        );
-
-        let mut env_vars = config.env.clone();
-        if !env_vars.iter().any(|v| v.starts_with("PORT=")) {
-            env_vars.push(format!("PORT={}", config.container_port));
-        }
-
-        let container_config = Config {
-            image: Some(config.image.clone()),
-            env: Some(env_vars),
-            exposed_ports: Some(exposed_ports),
-            host_config: Some(bollard::service::HostConfig {
-                port_bindings: Some(port_bindings),
-                ..Default::default()
-            }),
+    /// Delete tags of the locally built image `repository` that are not in `keep`.
+    pub async fn remove_old_images(&self, repository: &str, keep: &[String]) -> AppResult<()> {
+        let options = ListImagesOptions {
+            filters: HashMap::from([("reference", vec![repository])]),
             ..Default::default()
         };
-
-        let options = CreateContainerOptions {
-            name: config.name.clone(),
-            platform: None,
-        };
-
-        let response = self
+        for tag in self
             .client
-            .create_container(Some(options), container_config)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        self.client
-            .start_container(&response.id, None::<StartContainerOptions<String>>)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        Ok(response.id)
-    }
-
-    pub async fn create_database_container(
-        &self,
-        config: &DatabaseConfig,
-        logs: &mut String,
-    ) -> AppResult<String> {
-        logs.push_str(&format!(
-            "[{}] Creating database container: {}\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-            config.container_name
-        ));
-
-        let container_port = 5432u16; // Default for postgres, mysql also uses 3306
-        let container_port_str =
-            if config.image.contains("mysql") || config.image.contains("mariadb") {
-                "3306/tcp".to_string()
-            } else {
-                "5432/tcp".to_string()
-            };
-
-        let mut exposed_ports = std::collections::HashMap::new();
-        exposed_ports.insert(container_port_str.clone(), std::collections::HashMap::new());
-
-        let mut port_bindings = std::collections::HashMap::new();
-        port_bindings.insert(
-            container_port_str,
-            Some(vec![bollard::service::PortBinding {
-                host_ip: Some("0.0.0.0".to_string()),
-                host_port: Some(config.host_port.to_string()),
-            }]),
-        );
-
-        // Wait for database to be ready
-        let health_check = if config.image.contains("mysql") || config.image.contains("mariadb") {
-            "mysqladmin ping -h localhost"
-        } else {
-            "pg_isready -U postgres"
-        };
-
-        let container_config = Config {
-            image: Some(config.image.clone()),
-            env: Some(config.env.clone()),
-            exposed_ports: Some(exposed_ports),
-            host_config: Some(bollard::service::HostConfig {
-                port_bindings: Some(port_bindings),
-                ..Default::default()
-            }),
-            cmd: Some(vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                format!("{}; exec docker-entrypoint.sh postgres", health_check),
-            ]),
-            ..Default::default()
-        };
-
-        // Remove existing container if any
-        let _ = self
-            .client
-            .remove_container(
-                &config.container_name,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await;
-
-        let options = CreateContainerOptions {
-            name: config.container_name.clone(),
-            platform: None,
-        };
-
-        logs.push_str(&format!(
-            "[{}] Starting database container with image: {}\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-            config.image
-        ));
-
-        let response = self
-            .client
-            .create_container(Some(options), container_config)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        self.client
-            .start_container(&response.id, None::<StartContainerOptions<String>>)
-            .await
-            .map_err(|e| crate::Error::Docker(e.to_string()))?;
-
-        // Wait for database to be ready
-        logs.push_str(&format!(
-            "[{}] Waiting for database to be ready...\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
-        ));
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
-
-        logs.push_str(&format!(
-            "[{}] Database container created successfully\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
-        ));
-
-        Ok(response.id)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Container {
-    pub id: String,
-    pub name: String,
-    pub status: String,
-    pub image: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ContainerConfig {
-    pub name: String,
-    pub image: String,
-    pub host_port: u16,
-    pub container_port: u16,
-    pub env: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DatabaseConfig {
-    pub container_name: String,
-    pub image: String,
-    pub host_port: u16,
-    pub db_name: String,
-    pub user: String,
-    pub password: String,
-    pub env: Vec<String>,
-}
-
-impl DatabaseConfig {
-    pub fn new(preset_id: &str, app_id: &str, app_name: &str, host_port: u16) -> Self {
-        let password = generate_random_password(16);
-        let user = format!(
-            "{}_{}",
-            app_name.replace('-', "_").replace(' ', "_"),
-            &password[..8]
-        );
-        let db_name = app_name.replace('-', "_").replace(' ', "_").to_lowercase();
-
-        let (image, env) = match preset_id {
-            "mysql" => (
-                "mysql:8".to_string(),
-                vec![
-                    format!("MYSQL_ROOT_PASSWORD={}", &password),
-                    format!("MYSQL_DATABASE={}", db_name),
-                    format!("MYSQL_USER={}", user),
-                    format!("MYSQL_PASSWORD={}", password),
-                ],
-            ),
-            "mariadb" => (
-                "mariadb:11".to_string(),
-                vec![
-                    format!("MARIADB_ROOT_PASSWORD={}", &password),
-                    format!("MARIADB_DATABASE={}", db_name),
-                    format!("MARIADB_USER={}", user),
-                    format!("MARIADB_PASSWORD={}", password),
-                ],
-            ),
-            "postgres" | _ => (
-                "postgres:16-alpine".to_string(),
-                vec![
-                    format!("POSTGRES_PASSWORD={}", &password),
-                    format!("POSTGRES_DB={}", db_name),
-                    format!("POSTGRES_USER={}", user),
-                ],
-            ),
-        };
-
-        Self {
-            container_name: format!("lightpup-db-{}", app_id),
-            image,
-            host_port,
-            db_name,
-            user,
-            password,
-            env,
+            .list_images(Some(options))
+            .await?
+            .into_iter()
+            .flat_map(|image| image.repo_tags)
+            .filter(|tag| tag.split(':').next() == Some(repository) && !keep.contains(tag))
+        {
+            let options = None::<RemoveImageOptions>;
+            if let Err(e) = self.client.remove_image(&tag, options, None).await {
+                tracing::debug!("Keeping image {tag}: {e}");
+            }
         }
+        Ok(())
     }
-}
-
-fn generate_random_password(length: usize) -> String {
-    use rand::Rng;
-    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut rng = rand::rngs::OsRng;
-    let mut result = String::with_capacity(length);
-    for _ in 0..length {
-        result.push(CHARSET[rng.gen_range(0..CHARSET.len())] as char);
-    }
-    result
 }

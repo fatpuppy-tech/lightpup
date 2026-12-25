@@ -1,33 +1,28 @@
-//! Incoming webhooks (e.g. GitHub push).
+//! Incoming webhooks: a push to GitHub deploys the applications built from that branch.
 
-use crate::api::deploy;
-use crate::api::error::{error_response, internal_error, ErrorResponse};
 use crate::api::github::webhook_secret;
-use crate::AppState;
-use axum::body::Bytes;
-use axum::{
-    extract::State,
-    http::HeaderMap,
-    response::{IntoResponse, Response},
-    routing::post,
-    Json, Router,
-};
+use crate::api::validate::invalid;
+use crate::{deploy, AppResult, AppState, Error};
+use axum::{body::Bytes, extract::State, http::HeaderMap, routing::post, Json, Router};
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/webhooks/github", post(github_webhook))
 }
 
 #[derive(Deserialize)]
-struct GithubPushRepository {
+struct Repository {
     full_name: String,
 }
 
 #[derive(Deserialize)]
-struct GithubPushPayload {
+struct PushPayload {
     #[serde(rename = "ref")]
     git_ref: String,
-    repository: GithubPushRepository,
+    #[serde(default)]
+    deleted: bool,
+    repository: Repository,
 }
 
 /// Check GitHub's `X-Hub-Signature-256: sha256=<hex hmac>` header against the raw body.
@@ -55,56 +50,33 @@ async fn github_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let secret = match std::env::var("GITHUB_WEBHOOK_SECRET") {
-        Ok(s) if !s.is_empty() => s,
-        _ => match webhook_secret(&state.db).await {
-            Ok(s) => s,
-            Err(e) => return error_response(&e).into_response(),
-        },
-    };
+) -> AppResult<Json<Value>> {
+    let secret = webhook_secret(&state.db).await?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     if !signature_is_valid(&secret, header("X-Hub-Signature-256"), &body) {
-        return (
-            axum::http::StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse::new("Missing or invalid webhook signature")),
-        )
-            .into_response();
+        return Err(Error::Unauthorized(
+            "Missing or invalid webhook signature".into(),
+        ));
     }
+    let received = Json(json!({ "received": true }));
     if header("X-GitHub-Event") != Some("push") {
-        return Json(serde_json::json!({ "received": true })).into_response();
+        return Ok(received);
     }
-
-    let payload: GithubPushPayload = match serde_json::from_slice(&body) {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(ErrorResponse::new(format!("invalid payload: {}", e))),
-            )
-                .into_response()
-        }
+    let payload: PushPayload = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(e) => return invalid(format!("Invalid payload: {e}")),
     };
-
-    // Branch names may contain slashes; tag pushes do not trigger deployments.
+    // Branch names may contain slashes; tags and deleted branches do not trigger deployments.
     let Some(branch) = payload.git_ref.strip_prefix("refs/heads/") else {
-        return Json(serde_json::json!({ "received": true })).into_response();
+        return Ok(received);
     };
-    let repo_full_name = payload.repository.full_name;
-
-    let matched_app_ids = match state.db.find_app_ids_by_repo(&repo_full_name, branch).await {
-        Ok(ids) => ids,
-        Err(e) => return internal_error(e.to_string()).into_response(),
-    };
-
-    for app_id in matched_app_ids {
-        let state_clone = state.clone();
-        let id_clone = app_id.clone();
-        tokio::spawn(async move {
-            let _ = deploy::create_and_run_deployment(state_clone, id_clone, "latest".to_string())
-                .await;
-        });
+    if payload.deleted {
+        return Ok(received);
     }
-
-    Json(serde_json::json!({ "received": true })).into_response()
+    let repo = &payload.repository.full_name;
+    for id in state.db.find_app_ids_by_repo(repo, branch).await? {
+        let app = state.db.get_application(&id).await?;
+        deploy::start(&state, app, "latest".into()).await?;
+    }
+    Ok(received)
 }

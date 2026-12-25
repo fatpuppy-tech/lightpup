@@ -1429,7 +1429,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
- "async-trait",
  "axum",
  "axum-extra",
  "base64 0.22.1",
@@ -1443,10 +1442,8 @@ dependencies = [
  "headers 0.3.9",
  "hmac",
  "http 1.4.0",
- "http-body-util",
  "hyper",
  "hyper-util",
- "pem",
  "pty-process",
  "rand 0.8.5",
  "rcgen",

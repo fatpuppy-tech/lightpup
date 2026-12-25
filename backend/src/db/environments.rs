@@ -2,7 +2,6 @@ use chrono::Utc;
 
 use crate::{AppResult, Error};
 
-use super::rows::EnvironmentRow;
 use super::{Database, Environment};
 
 impl Database {
@@ -23,46 +22,28 @@ impl Database {
         .bind(i32::from(is_production))
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
     pub async fn get_environments(&self, project_id: &str) -> AppResult<Vec<Environment>> {
-        let rows = sqlx::query_as::<_, EnvironmentRow>(
+        let rows = sqlx::query_as::<_, Environment>(
             "SELECT id, project_id, name, is_production, created_at FROM environments WHERE project_id = ?1",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(rows.into_iter().map(Environment::from).collect())
+        .await?;
+        Ok(rows)
     }
 
     pub async fn get_environment(&self, id: &str) -> AppResult<Environment> {
-        let row = sqlx::query_as::<_, EnvironmentRow>(
+        let row = sqlx::query_as::<_, Environment>(
             "SELECT id, project_id, name, is_production, created_at FROM environments WHERE id = ?1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
+        .await?
         .ok_or_else(|| Error::NotFound(format!("Environment {} not found", id)))?;
-        Ok(Environment::from(row))
-    }
-
-    /// Project ID for an application. Used for permission checks.
-    pub async fn get_project_id_for_application(
-        &self,
-        application_id: &str,
-    ) -> AppResult<Option<String>> {
-        let row = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT project_id FROM applications WHERE id = ?1",
-        )
-        .bind(application_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(row.flatten())
+        Ok(row)
     }
 }

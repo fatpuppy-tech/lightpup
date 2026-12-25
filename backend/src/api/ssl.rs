@@ -1,191 +1,124 @@
-use crate::api::auth::{require_admin, CurrentUser};
-use crate::api::error::{bad_request, validate_domain, ErrorResponse};
-use crate::api::types::{ProvisionRequest, UploadCertificateRequest};
+//! Certificates (admin only).
+
+use crate::api::auth::CurrentUser;
+use crate::api::permissions::require_admin;
+use crate::api::validate::{invalid, valid_domain};
 use crate::tls::CertificateInfo;
-use crate::AppState;
+use crate::{AppResult, AppState, Error};
 use axum::{
-    extract::State,
-    response::{IntoResponse, Response},
+    extract::{Path, State},
     routing::{delete, get, post},
     Json, Router,
 };
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/ssl/provision", post(provision_certificate))
-        .route("/api/ssl/upload", post(upload_certificate))
-        .route("/api/ssl/info/:domain", get(get_certificate_info))
-        .route("/api/ssl/delete/:domain", delete(delete_certificate))
-        .route("/api/ssl/list", get(list_certificates))
+        .route("/api/ssl/provision", post(provision))
+        .route("/api/ssl/upload", post(upload))
+        .route("/api/ssl/info/:domain", get(info))
+        .route("/api/ssl/delete/:domain", delete(remove))
+        .route("/api/ssl/list", get(list))
 }
 
-async fn provision_certificate(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Json(payload): Json<ProvisionRequest>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    let domain = payload.domain.trim();
-    if let Err(msg) = validate_domain(domain) {
-        return bad_request("Invalid domain", Some(msg)).into_response();
-    }
+#[derive(Deserialize)]
+struct Provision {
+    domain: String,
+    email: Option<String>,
+}
 
-    match state
+#[derive(Deserialize)]
+struct Upload {
+    domain: String,
+    cert_pem: String,
+    key_pem: String,
+}
+
+async fn provision(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(payload): Json<Provision>,
+) -> AppResult<Json<CertificateInfo>> {
+    require_admin(&user)?;
+    let domain = valid_domain(&payload.domain)?;
+    let info = state
         .tls
-        .provision_certificate(domain, payload.email.as_deref())
+        .provision_certificate(&domain, payload.email.as_deref())
         .await
-    {
-        Ok(info) => Json(info).into_response(),
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse::new(e.to_string())),
-        )
-            .into_response(),
-    }
+        .map_err(|e| Error::Failed(e.to_string()))?;
+    Ok(Json(info))
 }
 
-async fn upload_certificate(
+async fn upload(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Json(payload): Json<UploadCertificateRequest>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    let domain = payload.domain.trim();
-    if let Err(msg) = validate_domain(domain) {
-        return bad_request("Invalid domain", Some(msg)).into_response();
-    }
-
+    user: CurrentUser,
+    Json(payload): Json<Upload>,
+) -> AppResult<Json<CertificateInfo>> {
+    require_admin(&user)?;
+    let domain = valid_domain(&payload.domain)?;
     if payload.cert_pem.is_empty() {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("Certificate is required".to_string())),
-        )
-            .into_response();
+        return invalid("Certificate is required");
     }
-
     if payload.key_pem.is_empty() {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("Private key is required".to_string())),
-        )
-            .into_response();
+        return invalid("Private key is required");
     }
-
-    match state
+    let info = state
         .tls
-        .upload_certificate(domain, &payload.cert_pem, &payload.key_pem)
+        .upload_certificate(&domain, &payload.cert_pem, &payload.key_pem)
         .await
-    {
-        Ok(info) => Json(info).into_response(),
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse::new(e.to_string())),
-        )
-            .into_response(),
-    }
+        .map_err(|e| Error::Failed(e.to_string()))?;
+    Ok(Json(info))
 }
 
-async fn get_certificate_info(
+async fn info(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    axum::extract::Path(domain): axum::extract::Path<String>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
+    user: CurrentUser,
+    Path(domain): Path<String>,
+) -> AppResult<Json<CertificateInfo>> {
+    require_admin(&user)?;
+    let domain = valid_domain(&domain)?;
+    if !state.tls.has_certificate(&domain).await {
+        return Err(Error::NotFound(format!(
+            "No certificate found for {domain}"
+        )));
     }
-    let domain = domain.trim();
-    if let Err(msg) = validate_domain(domain) {
-        return bad_request("Invalid domain", Some(msg)).into_response();
-    }
-
-    if !state.tls.has_certificate(domain).await {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(ErrorResponse::new(format!(
-                "No certificate found for {}",
-                domain
-            ))),
-        )
-            .into_response();
-    }
-
-    let domain_dir = state.tls.cert_dir().join(domain);
-    let cert_path = domain_dir.join("cert.pem");
-    let key_path = domain_dir.join("key.pem");
-
-    if !cert_path.exists() || !key_path.exists() {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(ErrorResponse::new(format!(
-                "Certificate files missing for {}",
-                domain
-            ))),
-        )
-            .into_response();
-    }
-
-    let info = CertificateInfo {
-        domain: domain.to_string(),
+    Ok(Json(CertificateInfo {
+        domain,
         expires_at: None,
         is_ssl: true,
-    };
-
-    Json(info).into_response()
+    }))
 }
 
-async fn delete_certificate(
+async fn remove(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    axum::extract::Path(domain): axum::extract::Path<String>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    let domain = domain.trim();
-    if let Err(msg) = validate_domain(domain) {
-        return bad_request("Invalid domain", Some(msg)).into_response();
-    }
-
-    match state.tls.delete_certificate(domain).await {
-        Ok(()) => Json(serde_json::json!({ "message": "Certificate deleted" })).into_response(),
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse::new(e.to_string())),
-        )
-            .into_response(),
-    }
+    user: CurrentUser,
+    Path(domain): Path<String>,
+) -> AppResult<Json<Value>> {
+    require_admin(&user)?;
+    state
+        .tls
+        .delete_certificate(&valid_domain(&domain)?)
+        .await?;
+    Ok(Json(json!({ "message": "Certificate deleted" })))
 }
 
-async fn list_certificates(State(state): State<AppState>, current_user: CurrentUser) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    let cert_dir = state.tls.cert_dir();
+async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+    require_admin(&user)?;
     let mut certificates = Vec::new();
-
-    if let Ok(entries) = std::fs::read_dir(cert_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if let Some(domain) = path.file_name().and_then(|n| n.to_str()) {
-                    if domain.starts_with('.') || domain == "_acme" {
-                        continue;
-                    }
-                    let has_cert = path.join("cert.pem").exists() && path.join("key.pem").exists();
-                    if has_cert {
-                        certificates.push(serde_json::json!({
-                            "domain": domain,
-                            "is_ssl": true
-                        }));
-                    }
-                }
-            }
+    let Ok(entries) = std::fs::read_dir(state.tls.cert_dir()) else {
+        return Ok(Json(certificates));
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // The ACME working directory is not a valid domain, so it is skipped.
+        if valid_domain(&name).is_ok()
+            && path.join("cert.pem").exists()
+            && path.join("key.pem").exists()
+        {
+            certificates.push(json!({ "domain": name, "is_ssl": true }));
         }
     }
-
-    Json(certificates).into_response()
+    Ok(Json(certificates))
 }

@@ -1,6 +1,5 @@
 use crate::AppResult;
 
-use super::rows::application_from_row;
 use super::{json_ids, Application, DashboardCounts, Database};
 
 impl Database {
@@ -10,7 +9,7 @@ impl Database {
         project_ids: Option<&[String]>,
         limit: u32,
     ) -> AppResult<Vec<Application>> {
-        let rows = sqlx::query(
+        Ok(sqlx::query_as(
             "SELECT * FROM applications \
              WHERE ?1 IS NULL OR project_id IN (SELECT value FROM json_each(?1)) \
              ORDER BY created_at DESC LIMIT ?2",
@@ -18,8 +17,7 @@ impl Database {
         .bind(json_ids(project_ids))
         .bind(limit)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(application_from_row).collect())
+        .await?)
     }
 
     /// Totals for the dashboard, limited to `project_ids` (`None` means all projects).

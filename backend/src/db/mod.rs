@@ -15,7 +15,6 @@ mod nodes;
 mod previews;
 mod project_members;
 mod projects;
-mod rows;
 mod scheduled_jobs;
 mod settings;
 mod types;
@@ -30,10 +29,10 @@ use sqlx::{ConnectOptions, Connection};
 
 use crate::{AppResult, Error};
 
-pub use env_vars::EnvVar;
+pub use env_vars::{parse_env_json, EnvVar};
 pub use types::{
     Application, ApplicationEnvironment, DashboardCounts, Deployment, Environment, Node,
-    PreviewEnvironment, Project, ProxyAppRow, ScheduledJob, User,
+    PreviewEnvironment, Project, ProjectMember, ProxyApp, RecentDeployment, ScheduledJob, User,
 };
 
 /// Primary entry point for DB access. All query methods are implemented across

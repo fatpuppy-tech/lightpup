@@ -1,4 +1,4 @@
-use crate::{AppResult, Error};
+use crate::AppResult;
 
 use super::Database;
 
@@ -9,8 +9,7 @@ impl Database {
         )
         .bind(user_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -19,12 +18,11 @@ impl Database {
         user_id: &str,
         permissions: &[String],
     ) -> AppResult<()> {
-        let mut tx = self.pool.begin().await.map_err(Error::from)?;
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM user_permissions WHERE user_id = ?1")
             .bind(user_id)
             .execute(&mut *tx)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         for perm in permissions {
             if perm.is_empty() {
                 continue;
@@ -33,10 +31,9 @@ impl Database {
                 .bind(user_id)
                 .bind(perm)
                 .execute(&mut *tx)
-                .await
-                .map_err(Error::from)?;
+                .await?;
         }
-        tx.commit().await.map_err(Error::from)?;
+        tx.commit().await?;
         Ok(())
     }
 }

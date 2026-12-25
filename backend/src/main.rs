@@ -1,4 +1,4 @@
-use lightpup::{api, config::Config, router, AppState};
+use lightpup::{config::Config, cron, router, AppState};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[tokio::main]
@@ -15,11 +15,16 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Data directory: {}", config.data_dir.display());
 
     let state = AppState::init(config).await?;
-    tokio::spawn(api::deploy::run_cron_loop(state.clone()));
+    let interrupted = state.db.fail_interrupted_deployments().await?;
+    if interrupted > 0 {
+        tracing::warn!("Marked {interrupted} interrupted deployment(s) as failed");
+    }
+    tokio::spawn(cron::run(state.clone()));
 
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("HTTP server listening on {}", listen);
-    axum::serve(listener, router(state))
+    let app = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 

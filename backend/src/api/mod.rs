@@ -2,23 +2,21 @@
 
 mod app_environments;
 mod applications;
+pub mod attempts;
 mod auth;
 mod cron_jobs;
 mod dashboard;
-pub mod deploy;
 mod deployments;
-mod error;
-mod github;
-mod instance;
+pub(crate) mod github;
 mod invites;
 mod permissions;
 mod previews;
 mod projects;
-mod proxy;
 mod servers;
 mod ssl;
 mod types;
 mod users;
+mod validate;
 mod webhooks;
 
 use crate::AppState;
@@ -33,12 +31,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .merge(applications::routes())
         .merge(app_environments::routes())
         .merge(cron_jobs::routes())
-        .merge(deploy::routes())
         .merge(deployments::routes())
         .merge(previews::routes())
         .merge(dashboard::routes())
-        .merge(proxy::routes())
-        .merge(instance::routes())
         .merge(auth::protected_routes())
         .merge(ssl::routes())
         .merge(github::routes())
@@ -47,7 +42,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .merge(invites::protected_routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
-            auth::require_auth_middleware,
+            auth::require_auth,
         ));
     public.merge(protected)
 }

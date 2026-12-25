@@ -1,406 +1,362 @@
+//! GitHub: OAuth or token connection, repositories, and push webhooks.
+
 use axum::{
-    extract::{Path, State},
-    response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    extract::{Path, Query, State},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
     Json, Router,
 };
-use serde::{Deserialize, Serialize};
+use axum_extra::extract::CookieJar;
+use cookie::{time::Duration, Cookie, SameSite};
+use reqwest::Method;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use crate::api::auth::{require_admin, require_member, CurrentUser};
-use crate::api::error::{error_response, ErrorResponse};
-use crate::{AppResult, AppState, Database};
+use crate::api::auth::CurrentUser;
+use crate::api::permissions::{require_admin, require_create_projects};
+use crate::{AppResult, AppState, Database, Error};
+
+const OAUTH_STATE_COOKIE: &str = "github_oauth_state";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/auth/github/start", get(oauth_start))
+        .route("/auth/github/callback", get(oauth_callback))
+        .route(
+            "/api/integrations/github",
+            get(connection_status).delete(disconnect),
+        )
         .route(
             "/api/settings/github",
-            get(github_settings).put(update_github_settings),
+            get(get_settings).put(update_settings),
         )
-        .route("/api/github/repos", get(github_repos))
-        .route("/api/github/webhook-url", get(webhook_url))
+        .route("/api/github/repos", get(list_repos))
+        .route("/api/github/webhook-url", get(webhook_info))
         .route(
             "/api/github/repos/:owner/:repo/webhook",
             post(create_webhook).delete(delete_webhook),
         )
 }
 
+// ---- Settings ----
+
 #[derive(Serialize)]
-struct GithubSettings {
+struct Settings {
     /// The token itself is never returned.
     connected: bool,
     server_url: Option<String>,
 }
 
-/// The webhook secret, created on first use.
-pub(crate) async fn webhook_secret(db: &Database) -> AppResult<String> {
-    if let Some(secret) = db.get_setting("github_webhook_secret").await? {
-        if !secret.is_empty() {
-            return Ok(secret);
-        }
-    }
-    let secret = uuid::Uuid::new_v4().to_string();
-    db.set_setting("github_webhook_secret", &secret).await?;
-    Ok(secret)
+#[derive(Deserialize)]
+struct UpdateSettings {
+    /// Omit to keep the current token; an empty string disconnects.
+    token: Option<String>,
+    server_url: Option<String>,
 }
 
-async fn load_settings(db: &Database) -> AppResult<GithubSettings> {
-    let token = db.get_setting("github_token").await?;
-    Ok(GithubSettings {
-        connected: token.is_some_and(|t| !t.is_empty()),
+/// From `GITHUB_WEBHOOK_SECRET`, else the database, where it is created on first use.
+pub(super) async fn webhook_secret(db: &Database) -> AppResult<String> {
+    if let Some(secret) = env_var("GITHUB_WEBHOOK_SECRET") {
+        return Ok(secret);
+    }
+    match db.get_setting("github_webhook_secret").await? {
+        Some(secret) if !secret.is_empty() => Ok(secret),
+        _ => {
+            let secret = uuid::Uuid::new_v4().to_string();
+            db.set_setting("github_webhook_secret", &secret).await?;
+            Ok(secret)
+        }
+    }
+}
+
+/// The access token of the connected account, or of the `GITHUB_TOKEN` variable.
+pub(crate) async fn access_token(db: &Database) -> AppResult<Option<String>> {
+    let saved = db.get_setting("github_token").await?;
+    Ok(saved
+        .filter(|t| !t.is_empty())
+        .or_else(|| env_var("GITHUB_TOKEN")))
+}
+
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+async fn load_settings(db: &Database) -> AppResult<Settings> {
+    Ok(Settings {
+        connected: access_token(db).await?.is_some(),
         server_url: db.get_setting("github_server_url").await?,
     })
 }
 
-async fn github_settings(State(state): State<AppState>, _user: CurrentUser) -> Response {
-    match load_settings(&state.db).await {
-        Ok(settings) => Json(settings).into_response(),
-        Err(e) => error_response(&e).into_response(),
+async fn get_settings(State(state): State<AppState>) -> AppResult<Json<Settings>> {
+    Ok(Json(load_settings(&state.db).await?))
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(payload): Json<UpdateSettings>,
+) -> AppResult<Json<Settings>> {
+    require_admin(&user)?;
+    match payload.token.as_deref().map(str::trim) {
+        Some("") => state.db.delete_setting("github_token").await?,
+        Some(token) => state.db.set_setting("github_token", token).await?,
+        None => {}
     }
+    if let Some(url) = &payload.server_url {
+        let url = url.trim().trim_end_matches('/');
+        state.db.set_setting("github_server_url", url).await?;
+    }
+    Ok(Json(load_settings(&state.db).await?))
+}
+
+async fn connection_status(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let connected = access_token(&state.db).await?.is_some();
+    Ok(Json(json!({ "connected": connected })))
+}
+
+async fn disconnect(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    require_admin(&user)?;
+    state.db.delete_setting("github_token").await?;
+    Ok(Json(json!({ "disconnected": true })))
+}
+
+// ---- OAuth ----
+
+struct OAuthApp {
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
+}
+
+impl OAuthApp {
+    fn from_env(state: &AppState) -> Option<Self> {
+        let base = env_var("GITHUB_OAUTH_BASE_URL").unwrap_or(state.config.app_url.clone());
+        Some(Self {
+            client_id: env_var("GITHUB_OAUTH_CLIENT_ID")?,
+            client_secret: env_var("GITHUB_OAUTH_CLIENT_SECRET")?,
+            redirect_uri: format!("{}/auth/github/callback", base.trim_end_matches('/')),
+        })
+    }
+}
+
+fn settings_page(query: &str) -> Response {
+    Redirect::to(&format!("/ui/settings/integrations?github={query}")).into_response()
+}
+
+async fn oauth_start(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    jar: CookieJar,
+) -> AppResult<Response> {
+    require_admin(&user)?;
+    let Some(app) = OAuthApp::from_env(&state) else {
+        return Ok(settings_page("error&message=config"));
+    };
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let url = format!(
+        "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=repo&state={nonce}",
+        urlencoding::encode(&app.client_id),
+        urlencoding::encode(&app.redirect_uri),
+    );
+    let cookie = Cookie::build((OAUTH_STATE_COOKIE, nonce))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .max_age(Duration::minutes(10))
+        .build();
+    Ok((jar.add(cookie), Redirect::to(&url)).into_response())
 }
 
 #[derive(Deserialize)]
-pub struct UpdateGithubSettingsRequest {
-    /// Omit to keep the current token; an empty string disconnects.
-    pub token: Option<String>,
-    pub server_url: Option<String>,
+struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
 }
 
-async fn update_github_settings(
+async fn oauth_callback(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Json(payload): Json<UpdateGithubSettingsRequest>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
+    user: CurrentUser,
+    Query(query): Query<CallbackQuery>,
+    jar: CookieJar,
+) -> AppResult<Response> {
+    require_admin(&user)?;
+    let failed = |reason: &str| {
+        let reason = urlencoding::encode(reason).into_owned();
+        Ok(settings_page(&format!("error&message={reason}")))
+    };
+    let Some(app) = OAuthApp::from_env(&state) else {
+        return failed("config");
+    };
+    if let Some(error) = query.error {
+        return failed(&error);
     }
-    let result = async {
-        match payload.token.as_deref().map(str::trim) {
-            Some("") => state.db.delete_setting("github_token").await?,
-            Some(token) => state.db.set_setting("github_token", token).await?,
-            None => {}
+    let expected = jar.get(OAUTH_STATE_COOKIE).map(|c| c.value());
+    if expected.is_none() || expected != query.state.as_deref() {
+        return failed("invalid_state");
+    }
+    let Some(code) = query.code else {
+        return failed("missing_code");
+    };
+    match exchange_code(&app, &code).await {
+        Ok(token) => {
+            state.db.set_setting("github_token", &token).await?;
+            Ok(settings_page("connected"))
         }
-        if let Some(url) = &payload.server_url {
-            let url = url.trim().trim_end_matches('/');
-            state.db.set_setting("github_server_url", url).await?;
+        Err(e) => {
+            tracing::warn!("GitHub token exchange failed: {e}");
+            failed("exchange_failed")
         }
-        load_settings(&state.db).await
     }
-    .await;
-    match result {
-        Ok(settings) => Json(settings).into_response(),
-        Err(e) => error_response(&e).into_response(),
+}
+
+async fn exchange_code(app: &OAuthApp, code: &str) -> reqwest::Result<String> {
+    #[derive(Deserialize)]
+    struct TokenResponse {
+        access_token: String,
     }
+    let response: TokenResponse = reqwest::Client::new()
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .json(&json!({
+            "client_id": app.client_id,
+            "client_secret": app.client_secret,
+            "code": code,
+            "redirect_uri": app.redirect_uri,
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(response.access_token)
+}
+
+// ---- API ----
+
+/// Call the GitHub API with the saved token.
+async fn github<T: DeserializeOwned>(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> AppResult<T> {
+    let token = access_token(&state.db)
+        .await?
+        .ok_or_else(|| Error::InvalidInput("GitHub is not connected".into()))?;
+    let mut request = reqwest::Client::new()
+        .request(method, format!("https://api.github.com{path}"))
+        .bearer_auth(token)
+        .header("User-Agent", "lightpup")
+        .header("Accept", "application/vnd.github+json");
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let failed = |e: reqwest::Error| Error::Failed(format!("Could not reach GitHub: {e}"));
+    let response = request.send().await.map_err(failed)?;
+    let status = response.status();
+    let text = response.text().await.map_err(failed)?;
+    if !status.is_success() {
+        let message = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["message"].as_str().map(str::to_string));
+        let message = message.unwrap_or_else(|| status.to_string());
+        return Err(Error::Failed(format!("GitHub: {message}")));
+    }
+    // DELETE answers with an empty body.
+    let text = if text.is_empty() { "null" } else { &text };
+    serde_json::from_str(text).map_err(|e| Error::Failed(format!("Unexpected GitHub reply: {e}")))
 }
 
 #[derive(Deserialize, Serialize)]
-struct GithubRepo {
+struct Repo {
     id: i64,
     name: String,
     full_name: String,
     html_url: String,
-    #[serde(rename = "private")]
     private: bool,
-    #[serde(rename = "default_branch")]
     default_branch: String,
 }
 
-#[derive(Serialize)]
-struct GithubUserResponse {
-    login: String,
-    repos: Vec<GithubRepo>,
+async fn list_repos(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    require_create_projects(&state, &user).await?;
+    let path = "/user/repos?per_page=100&sort=updated";
+    let (account, repos) = tokio::try_join!(
+        github::<Value>(&state, Method::GET, "/user", None),
+        github::<Vec<Repo>>(&state, Method::GET, path, None),
+    )?;
+    Ok(Json(json!({ "login": account["login"], "repos": repos })))
 }
 
-async fn github_repos(State(state): State<AppState>, current_user: CurrentUser) -> Response {
-    if let Err(resp) = require_member(&current_user) {
-        return resp;
-    }
-    let token = match state.db.get_setting("github_token").await {
-        Ok(Some(t)) if !t.is_empty() => t,
-        _ => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(ErrorResponse::new("No GitHub token configured")),
-            )
-                .into_response()
-        }
-    };
-
-    // Get user
-    let user_response = reqwest::Client::new()
-        .get("https://api.github.com/user")
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "lightpup")
-        .send()
-        .await;
-
-    let user = match user_response {
-        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
-            Ok(json) => json
-                .get("login")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            Err(_) => "".to_string(),
-        },
-        _ => "".to_string(),
-    };
-
-    // Get repos
-    let repos_response = reqwest::Client::new()
-        .get("https://api.github.com/user/repos?per_page=100&sort=updated")
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "lightpup")
-        .send()
-        .await;
-
-    let repos: Vec<GithubRepo> = match repos_response {
-        Ok(resp) if resp.status().is_success() => match resp.json::<Vec<GithubRepo>>().await {
-            Ok(r) => r,
-            Err(_) => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-
-    Json(GithubUserResponse { login: user, repos }).into_response()
+/// Where GitHub should send pushes: the configured server URL, else the dashboard's.
+async fn webhook_url(state: &AppState) -> AppResult<String> {
+    let base = state.db.get_setting("github_server_url").await?;
+    let base = base.filter(|url| !url.is_empty());
+    let base = base.unwrap_or_else(|| state.config.app_url.clone());
+    Ok(format!("{base}/api/webhooks/github"))
 }
 
-async fn webhook_url(State(state): State<AppState>, current_user: CurrentUser) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    let secret = match webhook_secret(&state.db).await {
-        Ok(s) => s,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    let url = state
-        .db
-        .get_setting("github_server_url")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    Json(serde_json::json!({
-        "url": format!("{}/api/webhooks/github", url),
-        "secret": secret
-    }))
-    .into_response()
+async fn webhook_info(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    require_admin(&user)?;
+    Ok(Json(json!({
+        "url": webhook_url(&state).await?,
+        "secret": webhook_secret(&state.db).await?,
+    })))
 }
 
-#[derive(Serialize)]
-struct WebhookResponse {
-    success: bool,
-    message: String,
+fn hooks_path(owner: &str, repo: &str) -> String {
+    let (owner, repo) = (urlencoding::encode(owner), urlencoding::encode(repo));
+    format!("/repos/{owner}/{repo}/hooks")
+}
+
+async fn find_webhook(state: &AppState, path: &str) -> AppResult<Option<i64>> {
+    let url = webhook_url(state).await?;
+    let hooks: Vec<Value> = github(state, Method::GET, path, None).await?;
+    let hook = hooks.iter().find(|h| h["config"]["url"] == url.as_str());
+    Ok(hook.and_then(|h| h["id"].as_i64()))
 }
 
 async fn create_webhook(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path((owner, repo)): Path<(String, String)>,
-) -> Response {
-    if let Err(resp) = require_member(&current_user) {
-        return resp;
-    }
-    let token = match state.db.get_setting("github_token").await {
-        Ok(Some(t)) if !t.is_empty() => t,
-        _ => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(WebhookResponse {
-                    success: false,
-                    message: "No GitHub token configured".to_string(),
-                }),
-            )
-                .into_response()
-        }
-    };
-
-    let server_url = state
-        .db
-        .get_setting("github_server_url")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "http://localhost:3000".to_string());
-    let webhook_secret = match webhook_secret(&state.db).await {
-        Ok(s) => s,
-        Err(e) => return error_response(&e).into_response(),
-    };
-
-    let webhook_url = format!("{}/api/webhooks/github", server_url);
-
-    let payload = serde_json::json!({
+) -> AppResult<Json<Value>> {
+    require_create_projects(&state, &user).await?;
+    let path = hooks_path(&owner, &repo);
+    let hook = json!({
         "config": {
-            "url": webhook_url,
+            "url": webhook_url(&state).await?,
             "content_type": "json",
-            "secret": webhook_secret
+            "secret": webhook_secret(&state.db).await?,
         },
         "events": ["push"],
-        "active": true
+        "active": true,
     });
-
-    let client = reqwest::Client::new();
-    let response = client
-        .post(&format!(
-            "https://api.github.com/repos/{}/{}/hooks",
-            owner, repo
-        ))
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "lightpup")
-        .header("Accept", "application/vnd.github+json")
-        .json(&payload)
-        .send()
-        .await;
-
-    match response {
-        Ok(resp) if resp.status().is_success() => (
-            axum::http::StatusCode::OK,
-            Json(WebhookResponse {
-                success: true,
-                message: "Webhook created successfully".to_string(),
-            }),
-        )
-            .into_response(),
-        Ok(resp) => {
-            let error = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "Unknown error".to_string());
-            (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(WebhookResponse {
-                    success: false,
-                    message: error,
-                }),
-            )
-                .into_response()
+    // Updating an existing hook also repairs one with an outdated secret.
+    match find_webhook(&state, &path).await? {
+        Some(id) => {
+            let path = format!("{path}/{id}");
+            github::<Value>(&state, Method::PATCH, &path, Some(hook)).await?
         }
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(WebhookResponse {
-                success: false,
-                message: e.to_string(),
-            }),
-        )
-            .into_response(),
-    }
+        None => github::<Value>(&state, Method::POST, &path, Some(hook)).await?,
+    };
+    Ok(Json(
+        json!({ "success": true, "message": "Webhook created" }),
+    ))
 }
 
 async fn delete_webhook(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path((owner, repo)): Path<(String, String)>,
-) -> Response {
-    if let Err(resp) = require_member(&current_user) {
-        return resp;
-    }
-    let token = match state.db.get_setting("github_token").await {
-        Ok(Some(t)) if !t.is_empty() => t,
-        _ => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(WebhookResponse {
-                    success: false,
-                    message: "No GitHub token configured".to_string(),
-                }),
-            )
-                .into_response()
-        }
+) -> AppResult<Json<Value>> {
+    require_create_projects(&state, &user).await?;
+    let path = hooks_path(&owner, &repo);
+    let Some(id) = find_webhook(&state, &path).await? else {
+        return Err(Error::NotFound("No webhook found".into()));
     };
-
-    // First get list of hooks to find the one we created
-    let client = reqwest::Client::new();
-
-    // List hooks to find LightPup webhook
-    let list_response = client
-        .get(&format!(
-            "https://api.github.com/repos/{}/{}/hooks",
-            owner, repo
-        ))
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "lightpup")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await;
-
-    let hooks: Vec<serde_json::Value> = match list_response {
-        Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or_default(),
-        _ => Vec::new(),
-    };
-
-    // Find webhook by looking for our URL pattern
-    let server_url = state
-        .db
-        .get_setting("github_server_url")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "http://localhost:3000".to_string());
-    let webhook_url = format!("{}/api/webhooks/github", server_url);
-
-    let mut found_hook_id: Option<i64> = None;
-    for hook in hooks {
-        if let Some(config) = hook.get("config") {
-            if let Some(url) = config.get("url").and_then(|v| v.as_str()) {
-                if url == webhook_url {
-                    found_hook_id = hook.get("id").and_then(|v| v.as_i64());
-                    break;
-                }
-            }
-        }
-    }
-
-    if let Some(hook_id) = found_hook_id {
-        let delete_response = client
-            .delete(&format!(
-                "https://api.github.com/repos/{}/{}/hooks/{}",
-                owner, repo, hook_id
-            ))
-            .header("Authorization", format!("Bearer {}", token))
-            .header("User-Agent", "lightpup")
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await;
-
-        match delete_response {
-            Ok(resp) if resp.status().is_success() => (
-                axum::http::StatusCode::OK,
-                Json(WebhookResponse {
-                    success: true,
-                    message: "Webhook deleted".to_string(),
-                }),
-            )
-                .into_response(),
-            Ok(resp) => {
-                let error = resp
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                (
-                    axum::http::StatusCode::BAD_REQUEST,
-                    Json(WebhookResponse {
-                        success: false,
-                        message: error,
-                    }),
-                )
-                    .into_response()
-            }
-            Err(e) => (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                Json(WebhookResponse {
-                    success: false,
-                    message: e.to_string(),
-                }),
-            )
-                .into_response(),
-        }
-    } else {
-        (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(WebhookResponse {
-                success: false,
-                message: "No webhook found".to_string(),
-            }),
-        )
-            .into_response()
-    }
+    github::<Value>(&state, Method::DELETE, &format!("{path}/{id}"), None).await?;
+    Ok(Json(
+        json!({ "success": true, "message": "Webhook deleted" }),
+    ))
 }

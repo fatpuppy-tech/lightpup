@@ -1,6 +1,6 @@
 //! Integration tests for deployment DB operations against a temporary SQLite database.
 
-use lightpup::Database;
+use lightpup::{db::Application, Database};
 
 #[tokio::test]
 async fn test_create_and_get_deployment() {
@@ -16,22 +16,15 @@ async fn test_create_and_get_deployment() {
     db.create_project(project_id, "Test Project", None)
         .await
         .unwrap();
-    db.create_application(
-        app_id,
-        project_id,
-        "test-app",
-        None,
-        "nginx:latest",
-        80,
-        81,
-        None,
-        None,
-        None,
-        None,
-        None,
-        "static",
-        None,
-    )
+    db.create_application(&Application {
+        id: app_id.into(),
+        project_id: project_id.into(),
+        name: "test-app".into(),
+        image: "nginx:latest".into(),
+        port: 80,
+        build_type: "static".into(),
+        ..Default::default()
+    })
     .await
     .unwrap();
 

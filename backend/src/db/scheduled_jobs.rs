@@ -22,8 +22,7 @@ impl Database {
         .bind(cron_expression)
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -36,8 +35,7 @@ impl Database {
         )
         .bind(application_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -46,8 +44,7 @@ impl Database {
             "SELECT id, application_id, name, cron_expression, enabled, last_run_at, created_at FROM scheduled_jobs WHERE enabled = 1",
         )
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -57,8 +54,7 @@ impl Database {
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
+        .await?
         .ok_or_else(|| Error::NotFound(format!("Scheduled job {} not found", id)))
     }
 
@@ -79,8 +75,7 @@ impl Database {
             .bind(enabled_int)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         }
         Ok(())
     }
@@ -90,8 +85,7 @@ impl Database {
             .bind(at)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -99,8 +93,7 @@ impl Database {
         sqlx::query("DELETE FROM scheduled_jobs WHERE id = ?1")
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 }
