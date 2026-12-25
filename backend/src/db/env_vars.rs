@@ -92,8 +92,8 @@ impl Database {
         Ok(())
     }
 
-    /// Environment of a deployed container, sorted by name. Later sources override earlier ones:
-    /// project, application, then the application's default environment.
+    /// Environment of a deployed container, sorted by name. The application's variables win over
+    /// the project's.
     pub async fn get_deploy_env(&self, app: &Application) -> AppResult<BTreeMap<String, String>> {
         let mut env = BTreeMap::new();
         for var in self.list_project_env(&app.project_id).await? {
@@ -102,28 +102,6 @@ impl Database {
         for var in self.list_application_env(&app.id).await? {
             env.insert(var.key, var.value);
         }
-        let environments = self.list_app_environments(&app.id).await?;
-        if let Some(default) = environments.iter().find(|e| e.is_default) {
-            env.extend(parse_env_json(&default.env_vars)?);
-        }
         Ok(env)
     }
-}
-
-/// Parse the `{"KEY": "value"}` object of an application environment. Numbers and booleans are
-/// accepted and kept as written.
-pub fn parse_env_json(json: &str) -> AppResult<BTreeMap<String, String>> {
-    let vars: BTreeMap<String, serde_json::Value> = serde_json::from_str(json)
-        .map_err(|_| Error::InvalidInput("env_vars must be a JSON object".into()))?;
-    vars.into_iter()
-        .map(|(key, value)| match value {
-            serde_json::Value::String(s) => Ok((key, s)),
-            v @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_)) => {
-                Ok((key, v.to_string()))
-            }
-            _ => Err(Error::InvalidInput(format!(
-                "env_vars: {key} must be a string, number or boolean"
-            ))),
-        })
-        .collect()
 }

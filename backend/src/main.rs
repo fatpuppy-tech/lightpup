@@ -1,4 +1,4 @@
-use lightpup::{config::Config, cron, router, AppState};
+use lightpup::{config::Config, cron, router, tls, AppState};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[tokio::main]
@@ -21,11 +21,30 @@ async fn main() -> anyhow::Result<()> {
     }
     tokio::spawn(cron::run(state.clone()));
 
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let https = axum_server::Handle::new();
+    if let Some(address) = state.config.https_listen {
+        let listener = std::net::TcpListener::bind(address)
+            .map_err(|e| anyhow::anyhow!("Cannot listen on {address} for HTTPS: {e}"))?;
+        tracing::info!("HTTPS server listening on {address}");
+        let server = tls::serve(state.clone(), listener, https.clone());
+        tokio::spawn(async move {
+            if let Err(e) = server.await {
+                tracing::error!("HTTPS server stopped: {e}");
+            }
+        });
+        tokio::spawn(tls::keep_certificates(state.clone()));
+    }
+
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| anyhow::anyhow!("Cannot listen on {listen}: {e}"))?;
     tracing::info!("HTTP server listening on {}", listen);
     let app = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            https.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+        })
         .await?;
 
     Ok(())

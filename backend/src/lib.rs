@@ -57,7 +57,7 @@ impl AppState {
         std::fs::create_dir_all(&config.data_dir)?;
         let db = Database::connect(&config.data_dir.join("lightpup.db")).await?;
         Ok(Self {
-            tls: Arc::new(TlsManager::new(config.data_dir.clone())),
+            tls: Arc::new(TlsManager::new(&config)?),
             db: Arc::new(db),
             docker: Arc::new(docker),
             deploy_locks: Arc::default(),

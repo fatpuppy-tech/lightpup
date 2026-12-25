@@ -7,8 +7,6 @@ import { DashboardPage } from './pages/DashboardPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { ProjectPage } from './pages/ProjectPage'
-import { NewEnvironmentPage } from './pages/NewEnvironmentPage'
-import { EnvironmentPage } from './pages/EnvironmentPage'
 import { ApplicationDetailPage } from './pages/ApplicationDetailPage'
 import { NewApplicationPage } from './pages/NewApplicationPage'
 import { EditApplicationPage } from './pages/EditApplicationPage'
@@ -52,10 +50,6 @@ function App() {
           <Route path="env" element={<ProjectSettingsEnvTab />} />
         </Route>
         <Route
-          path="/projects/:projectId/environments/new"
-          element={<NewEnvironmentPage />}
-        />
-        <Route
           path="/projects/:projectId/applications/new"
           element={<NewApplicationPage />}
         />
@@ -63,7 +57,6 @@ function App() {
           path="/projects/:projectId/applications/:appId/edit"
           element={<EditApplicationPage />}
         />
-        <Route path="/environments/:envId" element={<EnvironmentPage />} />
         <Route path="/applications/:appId" element={<ApplicationDetailPage />} />
         <Route
           path="/applications/:appId/deployments"

@@ -29,7 +29,6 @@ impl Database {
             "WITH p AS (SELECT id FROM projects WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))), \
                   a AS (SELECT id, status FROM applications WHERE project_id IN (SELECT id FROM p)) \
              SELECT (SELECT COUNT(*) FROM p) AS project_count, \
-                    (SELECT COUNT(*) FROM application_environments WHERE application_id IN (SELECT id FROM a)) AS environment_count, \
                     (SELECT COUNT(*) FROM a) AS application_count, \
                     (SELECT COUNT(*) FROM a WHERE status = 'running') AS running_app_count, \
                     (SELECT COUNT(*) FROM deployments WHERE application_id IN (SELECT id FROM a)) AS deployment_count",

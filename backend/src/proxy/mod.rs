@@ -8,11 +8,12 @@ use axum::{
     extract::{ConnectInfo, Request, State},
     http::{header, uri::Uri, HeaderMap, HeaderValue, StatusCode, Version},
     middleware::Next,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 
+use crate::tls::IsHttps;
 use crate::{AppResult, AppState};
 
 /// Shared, so connections to containers are reused.
@@ -20,10 +21,27 @@ static CLIENT: LazyLock<Client<HttpConnector, Body>> =
     LazyLock::new(|| Client::builder(TokioExecutor::new()).build_http());
 
 /// Middleware in front of everything else.
-pub async fn route_by_host(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn route_by_host(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if req.headers().get(header::HOST).is_none() {
+        // HTTP/2 sends the host as part of the URI instead.
+        let authority = req.uri().authority().map(|a| a.as_str().to_string());
+        if let Some(Ok(host)) = authority.map(HeaderValue::try_from) {
+            req.headers_mut().insert(header::HOST, host);
+        }
+    }
+    if let Some(answer) = state.tls.challenge_answer(req.uri().path()) {
+        return answer.into_response();
+    }
     let Some(host) = hostname(&req) else {
         return next.run(req).await;
     };
+    if let Some(redirect) = redirect_to_https(&state, &host, &req) {
+        return redirect;
+    }
     match target_port(&state, &host).await {
         Ok(Some(port)) => forward(req, port).await,
         Ok(None) => next.run(req).await,
@@ -33,15 +51,28 @@ pub async fn route_by_host(State(state): State<AppState>, req: Request, next: Ne
 
 /// The requested host name in lowercase, without port.
 fn hostname(req: &Request) -> Option<String> {
-    let host = match req.headers().get(header::HOST) {
-        Some(host) => host.to_str().ok()?,
-        None => req.uri().authority()?.as_str(),
-    };
+    let host = req.headers().get(header::HOST)?.to_str().ok()?;
     let name = match host.rsplit_once(':') {
         Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
         _ => host,
     };
     Some(name.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Domains with a certificate are only served over HTTPS. The redirect is temporary, because browsers
+/// would remember a permanent one even after HTTPS is turned off.
+fn redirect_to_https(state: &AppState, host: &str, req: &Request) -> Option<Response> {
+    let port = state.config.https_listen?.port();
+    let IsHttps(https) = IsHttps::of(req.extensions(), req.headers());
+    if https || !state.tls.is_secured(host) {
+        return None;
+    }
+    let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    let port = match port {
+        443 => String::new(),
+        port => format!(":{port}"),
+    };
+    Some(Redirect::temporary(&format!("https://{host}{port}{path}")).into_response())
 }
 
 /// The local port serving `host`, or `None` if it is not one of ours.
@@ -65,13 +96,7 @@ async fn forward(mut req: Request, port: u16) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(address)| address.ip().to_string());
-    if req.headers().get(header::HOST).is_none() {
-        // HTTP/2 has no Host header.
-        let authority = req.uri().authority().map(|a| a.as_str().to_string());
-        if let Some(Ok(host)) = authority.map(HeaderValue::try_from) {
-            req.headers_mut().insert(header::HOST, host);
-        }
-    }
+    let over_tls = IsHttps::direct(req.extensions());
     let upgrade = requested_upgrade(req.headers());
     let client_upgrade = upgrade.is_some().then(|| hyper::upgrade::on(&mut req));
 
@@ -80,7 +105,8 @@ async fn forward(mut req: Request, port: u16) -> Response {
     *req.version_mut() = Version::HTTP_11;
     let headers = req.headers_mut();
     remove_hop_by_hop(headers);
-    add_forwarded(headers, client_ip.as_deref());
+    join_cookies(headers);
+    add_forwarded(headers, client_ip.as_deref(), over_tls);
     if let Some(protocol) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, protocol);
@@ -143,8 +169,22 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// HTTP/2 may split cookies over several headers; HTTP/1.1 allows only one (RFC 9113, 8.2.3).
+fn join_cookies(headers: &mut HeaderMap) {
+    let cookies: Vec<&[u8]> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if cookies.len() > 1 {
+        if let Ok(joined) = HeaderValue::from_bytes(&cookies.join(&b"; "[..])) {
+            headers.insert(header::COOKIE, joined);
+        }
+    }
+}
+
 /// Values from a proxy in front of LightPup are kept, so apps learn the original scheme and client.
-fn add_forwarded(headers: &mut HeaderMap, client_ip: Option<&str>) {
+fn add_forwarded(headers: &mut HeaderMap, client_ip: Option<&str>, over_tls: bool) {
     if let Some(ip) = client_ip {
         let chain = match headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             Some(previous) => format!("{previous}, {ip}"),
@@ -154,7 +194,9 @@ fn add_forwarded(headers: &mut HeaderMap, client_ip: Option<&str>) {
             headers.insert("x-forwarded-for", value);
         }
     }
-    if !headers.contains_key("x-forwarded-proto") {
+    if over_tls {
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    } else if !headers.contains_key("x-forwarded-proto") {
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
     }
     if !headers.contains_key("x-forwarded-host") {

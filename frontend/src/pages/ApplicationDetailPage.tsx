@@ -10,6 +10,7 @@ import { ApplicationForm } from '../components/organisms/ApplicationForm'
 import { EnvVarsEditor } from '../components/organisms/EnvVarsEditor'
 import { ApplicationLogs } from '../components/organisms/application/ApplicationLogs'
 import { ApplicationSummary } from '../components/organisms/application/ApplicationSummary'
+import { DeleteDataWarning } from '../components/organisms/application/DeleteDataWarning'
 import { CronJobs } from '../components/organisms/application/CronJobs'
 import { DeploymentList } from '../components/organisms/application/DeploymentList'
 import { useAuth } from '../contexts/AuthContext'
@@ -122,8 +123,9 @@ export function ApplicationDetailPage() {
       <ConfirmModal
         open={confirmDelete}
         title="Delete application"
-        message="Its containers, deployments and settings are removed. Data in volumes stays in Docker."
-        confirmLabel="Delete application"
+        message={app && <DeleteDataWarning app={app} />}
+        confirmText={app?.name}
+        confirmLabel="Delete application and data"
         variant="danger"
         onConfirm={remove}
         onCancel={() => setConfirmDelete(false)}
@@ -216,7 +218,7 @@ export function ApplicationDetailPage() {
                 </Card>
                 <Card className="flex items-center justify-between gap-4 border-rose-900/60 p-4">
                   <p className="text-xs text-zinc-500">
-                    Delete this application and stop its containers.
+                    Delete this application and all its data, including volumes and database. This cannot be undone.
                   </p>
                   <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
                     Delete application

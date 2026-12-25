@@ -4,13 +4,6 @@ export type Project = {
   description?: string | null
 }
 
-export type Environment = {
-  id: string
-  project_id: string
-  name: string
-  is_production: boolean
-}
-
 export type Application = {
   id: string
   project_id: string
@@ -64,15 +57,6 @@ export type ApplicationPayload = {
   db_name?: string | null
 }
 
-export type ApplicationEnvironment = {
-  id: string
-  application_id: string
-  name: string
-  env_vars: string
-  is_default: boolean
-  created_at: string
-}
-
 export type Deployment = {
   id: string
   application_id: string
@@ -106,7 +90,6 @@ export type DashboardDeployment = {
 
 export type DashboardSummary = {
   project_count: number
-  environment_count: number
   application_count: number
   running_app_count: number
   deployment_count: number
@@ -117,7 +100,6 @@ export type ProxyApp = {
   id: string
   name: string
   project_name: string
-  environment_name: string
   domain?: string | null
   port: number
   status: string
@@ -247,10 +229,10 @@ export function isAdmin(user: AuthUser | null): boolean {
   return user?.role === 'admin'
 }
 
-/** Can open server terminal: admin/member by role, or has "terminal" permission. */
+/** Can open server terminal: admins, and users with the "terminal" permission. */
 export function canUseTerminal(user: AuthUser | null): boolean {
   if (!user) return false
-  if (user.role === 'admin' || user.role === 'member') return true
+  if (isAdmin(user)) return true
   return (user.permissions ?? []).includes(PERMISSION_KEYS.terminal)
 }
 
@@ -282,7 +264,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   terminal: 'Terminal access',
   manage_servers: 'Manage servers',
   deploy: 'Trigger deployments',
-  manage_projects: 'Manage projects & environments',
+  manage_projects: 'Manage projects',
   manage_members: 'Manage project members',
 }
 
@@ -290,7 +272,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   terminal: 'Open server shell (local or SSH)',
   manage_servers: 'Add, edit, and remove servers',
   deploy: 'Trigger app deployments',
-  manage_projects: 'Create and edit projects and environments',
+  manage_projects: 'Create and edit projects',
   manage_members: 'Add and remove project members',
 }
 
@@ -418,6 +400,18 @@ export async function removeProjectMember(
   })
 }
 
+export type CertificateInfo = {
+  domain: string
+  /** null while there is no certificate */
+  expires_at: string | null
+  /** Requested and renewed by LightPup */
+  automatic: boolean
+  /** Why the last request failed */
+  error: string | null
+}
+
+export type Certificates = { https: boolean; certificates: CertificateInfo[] }
+
 export type EnvVarItem = { key: string; value: string }
 
 export async function listProjectEnv(projectId: string): Promise<EnvVarItem[]> {
@@ -439,10 +433,6 @@ export async function deleteProjectEnv(projectId: string, key: string): Promise<
   await api(`/api/projects/${projectId}/env/${encodeURIComponent(key)}`, {
     method: 'DELETE',
   })
-}
-
-export async function getEnvironment(environmentId: string): Promise<Environment> {
-  return api<Environment>(`/api/environments/${encodeURIComponent(environmentId)}`)
 }
 
 export async function listApplicationEnv(applicationId: string): Promise<EnvVarItem[]> {
@@ -467,60 +457,6 @@ export async function deleteApplicationEnv(
   await api(`/api/applications/${applicationId}/env/${encodeURIComponent(key)}`, {
     method: 'DELETE',
   })
-}
-
-export async function listAppEnvironments(applicationId: string): Promise<ApplicationEnvironment[]> {
-  return api<ApplicationEnvironment[]>(`/api/applications/${applicationId}/environments`)
-}
-
-export async function getAppEnvironment(
-  applicationId: string,
-  envId: string
-): Promise<ApplicationEnvironment> {
-  return api<ApplicationEnvironment>(`/api/applications/${applicationId}/environments/${envId}`)
-}
-
-export async function createAppEnvironment(
-  applicationId: string,
-  params: { name: string; env_vars?: string }
-): Promise<ApplicationEnvironment> {
-  return api<ApplicationEnvironment>(`/api/applications/${applicationId}/environments`, {
-    method: 'POST',
-    body: JSON.stringify(params),
-  })
-}
-
-export async function updateAppEnvironment(
-  applicationId: string,
-  envId: string,
-  params: { name?: string; env_vars?: string }
-): Promise<ApplicationEnvironment> {
-  return api<ApplicationEnvironment>(
-    `/api/applications/${applicationId}/environments/${envId}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(params),
-    }
-  )
-}
-
-export async function deleteAppEnvironment(
-  applicationId: string,
-  envId: string
-): Promise<void> {
-  await api(`/api/applications/${applicationId}/environments/${envId}`, {
-    method: 'DELETE',
-  })
-}
-
-export async function setDefaultAppEnvironment(
-  applicationId: string,
-  envId: string
-): Promise<ApplicationEnvironment> {
-  return api<ApplicationEnvironment>(
-    `/api/applications/${applicationId}/environments/${envId}/set-default`,
-    { method: 'POST' }
-  )
 }
 
 export type CreateInviteResponse = {

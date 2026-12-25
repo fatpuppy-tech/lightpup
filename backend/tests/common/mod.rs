@@ -19,6 +19,9 @@ impl TestApp {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
+            https_listen: Some("127.0.0.1:443".parse().unwrap()),
+            acme_directory: "http://127.0.0.1:1".into(),
+            acme_root: None,
             data_dir: dir.path().join("data"),
             ui_dir: dir.path().join("ui"),
             app_url: "http://ui.test".into(),
@@ -103,4 +106,13 @@ impl TestApp {
         assert_eq!(status, StatusCode::OK, "{body}");
         body
     }
+}
+
+/// Serve on a free local port, for tests that need real connections.
+pub async fn serve(router: axum::Router) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    address
 }

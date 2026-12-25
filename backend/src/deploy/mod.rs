@@ -216,8 +216,7 @@ pub async fn logs(state: &AppState, app: &Application, tail: usize) -> AppResult
     state.docker()?.container_logs(&live, tail).await
 }
 
-/// Remove everything an application runs. Named volumes are kept, so data survives a mistaken
-/// delete. Best effort, and independent of the database rows, which are usually gone by now.
+/// Remove everything an application runs, and its data: volumes and database. Best effort, and independent of the database rows, which are usually gone by now.
 pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvironment]) {
     let lock = state.deploy_locks.get(&app.id);
     let _guard = lock.lock().await;
@@ -229,23 +228,27 @@ pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvi
     for p in previews {
         warn("a preview", preview::remove(state, p).await);
     }
-    if app.live_deployment_id.is_some() {
-        match target_server(state, app).await {
-            Ok(Some(server)) => warn(
-                "remote container",
-                remote::remove(state, app, &server).await,
-            ),
-            Ok(None) if app.is_compose() => warn("Compose project", local::compose_down(app).await),
-            Ok(None) => {}
-            Err(e) => warn("containers", Err(e)),
-        }
+    // Even when no deployment succeeded: a failed one can leave a container and volumes.
+    match target_server(state, app).await {
+        Ok(Some(server)) => warn(
+            "remote container",
+            remote::remove(state, app, &server).await,
+        ),
+        Ok(None) => {}
+        Err(e) => warn("containers", Err(e)),
     }
     if let Ok(docker) = state.docker() {
+        if app.is_compose() {
+            warn("Compose project", local::compose_down(app).await);
+        }
         for name in container_names(app) {
             warn("container", docker.remove_container(&name).await);
         }
         let database = database::container_name(&app.id);
         warn("database", docker.remove_container(&database).await);
+        for volumes in [volume_prefix(&app.id), database] {
+            warn("volumes", docker.delete_volumes(&volumes).await);
+        }
         let images = image_repository(&app.id);
         warn("images", docker.remove_old_images(&images, &[]).await);
     }
@@ -281,6 +284,11 @@ async fn target_server(state: &AppState, app: &Application) -> AppResult<Option<
             .find(|n| n.is_active),
     };
     Ok(server.filter(ssh::is_remote))
+}
+
+/// Whether the application runs on this machine, where the proxy can reach it.
+pub async fn is_local(state: &AppState, app: &Application) -> AppResult<bool> {
+    Ok(target_server(state, app).await?.is_none())
 }
 
 /// Environment for the container. `PORT` tells most frameworks where to listen.
@@ -355,12 +363,16 @@ pub fn parse_volumes(volumes: &str) -> AppResult<Vec<(String, String)>> {
         .collect()
 }
 
+fn volume_prefix(app_id: &str) -> String {
+    format!("lightpup-{app_id}-")
+}
+
 /// Volumes with names that are unique per application.
 fn app_volumes(app: &Application) -> AppResult<Vec<(String, String)>> {
     let volumes = parse_volumes(app.volumes.as_deref().unwrap_or_default())?;
     Ok(volumes
         .into_iter()
-        .map(|(name, path)| (format!("lightpup-{}-{name}", app.id), path))
+        .map(|(name, path)| (format!("{}{name}", volume_prefix(&app.id)), path))
         .collect())
 }
 

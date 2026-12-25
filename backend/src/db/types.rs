@@ -11,15 +11,6 @@ pub struct Project {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, FromRow)]
-pub struct Environment {
-    pub id: String,
-    pub project_id: String,
-    pub name: String,
-    pub is_production: bool,
-    pub created_at: String,
-}
-
 #[derive(Debug, Clone, Default, serde::Serialize, FromRow)]
 pub struct Application {
     pub id: String,
@@ -75,16 +66,6 @@ impl Application {
 }
 
 #[derive(Debug, Clone, serde::Serialize, FromRow)]
-pub struct ApplicationEnvironment {
-    pub id: String,
-    pub application_id: String,
-    pub name: String,
-    pub env_vars: String,
-    pub is_default: bool,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize, FromRow)]
 pub struct Deployment {
     pub id: String,
     pub application_id: String,
@@ -131,7 +112,6 @@ pub struct ProxyApp {
     pub domain: Option<String>,
     pub port: u16,
     pub status: String,
-    pub environment_name: String,
     pub project_name: String,
 }
 
@@ -175,7 +155,6 @@ pub struct User {
 #[derive(Debug, Clone, serde::Serialize, FromRow)]
 pub struct DashboardCounts {
     pub project_count: i64,
-    pub environment_count: i64,
     pub application_count: i64,
     pub running_app_count: i64,
     pub deployment_count: i64,

@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::api::permissions::roles;
 use crate::api::validate::{invalid, valid_username, validate_password};
 use crate::db::User;
+use crate::tls::IsHttps;
 use crate::{AppResult, AppState, Error};
 
 const SESSION_COOKIE: &str = "lp_session";
@@ -147,17 +148,23 @@ async fn password_matches(password: &str, hash: &str) -> AppResult<bool> {
     .await
 }
 
-fn build_cookie(name: &'static str, value: String, max_age: Duration) -> Cookie<'static> {
+fn build_cookie(
+    name: &'static str,
+    value: String,
+    max_age: Duration,
+    IsHttps(secure): IsHttps,
+) -> Cookie<'static> {
     Cookie::build((name, value))
         .path("/")
         .http_only(true)
+        .secure(secure)
         .same_site(SameSite::Lax)
         .max_age(max_age)
         .build()
 }
 
 fn expired_cookie(name: &'static str) -> Cookie<'static> {
-    build_cookie(name, String::new(), Duration::ZERO)
+    build_cookie(name, String::new(), Duration::ZERO, IsHttps(false))
 }
 
 fn totp(secret_base32: &str, username: &str) -> AppResult<TOTP> {
@@ -192,13 +199,14 @@ async fn start_session(
     state: &AppState,
     user: &User,
     jar: CookieJar,
+    https: IsHttps,
 ) -> AppResult<(CookieJar, Json<Value>)> {
     let token = Uuid::new_v4().to_string();
     state
         .db
         .create_session(&Uuid::new_v4().to_string(), &user.id, &token)
         .await?;
-    let cookie = build_cookie(SESSION_COOKIE, token, Duration::days(30));
+    let cookie = build_cookie(SESSION_COOKIE, token, Duration::days(30), https);
     let body = json!({ "ok": true, "username": user.username });
     Ok((jar.add(cookie), Json(body)))
 }
@@ -240,6 +248,7 @@ async fn setup(
 async fn login(
     State(state): State<AppState>,
     address: Option<ConnectInfo<SocketAddr>>,
+    https: IsHttps,
     jar: CookieJar,
     Json(body): Json<Credentials>,
 ) -> AppResult<(CookieJar, Json<Value>)> {
@@ -266,10 +275,10 @@ async fn login(
     if user.totp_secret.is_some() {
         let token = Uuid::new_v4().to_string();
         state.db.create_pending_2fa(&token, &user.id).await?;
-        let cookie = build_cookie(PENDING_2FA_COOKIE, token, Duration::minutes(5));
+        let cookie = build_cookie(PENDING_2FA_COOKIE, token, Duration::minutes(5), https);
         return Ok((jar.add(cookie), Json(json!({ "needs_2fa": true }))));
     }
-    start_session(&state, &user, jar).await
+    start_session(&state, &user, jar, https).await
 }
 
 #[derive(Deserialize)]
@@ -279,6 +288,7 @@ struct Code {
 
 async fn verify_2fa(
     State(state): State<AppState>,
+    https: IsHttps,
     jar: CookieJar,
     Json(body): Json<Code>,
 ) -> AppResult<(CookieJar, Json<Value>)> {
@@ -301,7 +311,8 @@ async fn verify_2fa(
     }
     state.attempts.succeeded(&key);
     state.db.delete_pending_2fa(&token).await?;
-    start_session(&state, &user, jar.add(expired_cookie(PENDING_2FA_COOKIE))).await
+    let jar = jar.add(expired_cookie(PENDING_2FA_COOKIE));
+    start_session(&state, &user, jar, https).await
 }
 
 async fn logout(

@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../atoms/Button'
+import { Input } from '../atoms/Input'
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -18,6 +19,8 @@ type ConfirmModalProps = {
   onCancel: () => void
   variant?: 'primary' | 'danger'
   loading?: boolean
+  /** For actions that destroy data: this text has to be typed first. */
+  confirmText?: string
 }
 
 export function ConfirmModal({
@@ -30,7 +33,10 @@ export function ConfirmModal({
   onCancel,
   variant = 'primary',
   loading = false,
+  confirmText,
 }: ConfirmModalProps) {
+  const [typed, setTyped] = useState('')
+  const confirmed = confirmText === undefined || typed.trim() === confirmText.trim()
   const confirmRef = useRef<HTMLButtonElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const previousOpen = useRef(open)
@@ -62,6 +68,12 @@ export function ConfirmModal({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onCancel])
+
+  // The next time this opens, the text has to be typed again.
+  function finish(action: () => void) {
+    setTyped('')
+    action()
+  }
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key !== 'Tab' || !contentRef.current) return
@@ -98,7 +110,8 @@ export function ConfirmModal({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.preventDefault()
-            onCancel()
+            e.stopPropagation()
+            finish(onCancel)
           } else {
             handleKeyDown(e)
           }
@@ -110,19 +123,31 @@ export function ConfirmModal({
         >
           {title}
         </h2>
-        <p id="confirm-modal-desc" className="mt-2 text-sm text-zinc-400">
+        <div id="confirm-modal-desc" className="mt-2 text-sm text-zinc-400">
           {message}
-        </p>
+        </div>
+        {confirmText !== undefined && (
+          <label className="mt-4 block text-xs text-zinc-400">
+            Type <span className="font-mono text-zinc-100">{confirmText}</span> to confirm
+            <Input
+              autoFocus
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete="off"
+              className="mt-1 w-full"
+            />
+          </label>
+        )}
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="outline" size="md" onClick={onCancel} disabled={loading}>
+          <Button variant="outline" size="md" onClick={() => finish(onCancel)} disabled={loading}>
             {cancelLabel}
           </Button>
           <Button
             ref={confirmRef}
             variant={variant === 'danger' ? 'danger' : 'primary'}
             size="md"
-            onClick={onConfirm}
-            disabled={loading}
+            onClick={() => finish(onConfirm)}
+            disabled={loading || !confirmed}
           >
             {loading ? '…' : confirmLabel}
           </Button>

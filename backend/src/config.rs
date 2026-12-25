@@ -3,10 +3,18 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Address the API, dashboard and proxy listen on (`LIGHTPUP_HOST`, `LIGHTPUP_PORT`).
     pub listen: SocketAddr,
+    /// Address for HTTPS; off when not set (`LIGHTPUP_HOST`, `LIGHTPUP_HTTPS_PORT`).
+    pub https_listen: Option<SocketAddr>,
+    /// Where certificates are requested (`LIGHTPUP_ACME_DIRECTORY`).
+    pub acme_directory: String,
+    /// CA certificate of a private ACME server (`LIGHTPUP_ACME_ROOT`).
+    pub acme_root: Option<PathBuf>,
     /// Database and certificates live here (`LIGHTPUP_DATA_DIR`).
     pub data_dir: PathBuf,
     /// Built frontend served under `/ui` (`LIGHTPUP_UI_DIR`).
@@ -28,14 +36,21 @@ impl Config {
                 .map_err(|_| anyhow::anyhow!("LIGHTPUP_HOST is not an IP address: {v}"))?,
             None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         };
-        let port = match var("LIGHTPUP_PORT") {
-            Some(v) => v
-                .parse()
-                .map_err(|_| anyhow::anyhow!("LIGHTPUP_PORT is not a valid port: {v}"))?,
-            None => 3000,
+        let port_from = |key: &str| {
+            var(key)
+                .map(|v| {
+                    v.parse::<u16>()
+                        .map_err(|_| anyhow::anyhow!("{key} is not a valid port: {v}"))
+                })
+                .transpose()
         };
+        let port = port_from("LIGHTPUP_PORT")?.unwrap_or(3000);
         Ok(Self {
             listen: SocketAddr::new(host, port),
+            https_listen: port_from("LIGHTPUP_HTTPS_PORT")?.map(|p| SocketAddr::new(host, p)),
+            acme_directory: var("LIGHTPUP_ACME_DIRECTORY")
+                .unwrap_or_else(|| LETS_ENCRYPT.to_string()),
+            acme_root: var("LIGHTPUP_ACME_ROOT").map(PathBuf::from),
             data_dir: var("LIGHTPUP_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_data_dir),
@@ -64,16 +79,19 @@ mod tests {
     fn defaults_and_overrides() {
         let config = Config::from_vars(|_| None).unwrap();
         assert_eq!(config.listen.to_string(), "0.0.0.0:3000");
+        assert_eq!(config.https_listen, None);
 
         let config = Config::from_vars(|key| match key {
             "LIGHTPUP_HOST" => Some("127.0.0.1".into()),
             "LIGHTPUP_PORT" => Some("8080".into()),
+            "LIGHTPUP_HTTPS_PORT" => Some("8443".into()),
             "LIGHTPUP_DATA_DIR" => Some("/srv/lightpup".into()),
             "LIGHTPUP_APP_URL" => Some("https://paas.example.com/".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(config.listen.to_string(), "127.0.0.1:8080");
+        assert_eq!(config.https_listen.unwrap().to_string(), "127.0.0.1:8443");
         assert_eq!(config.data_dir, PathBuf::from("/srv/lightpup"));
         assert_eq!(config.app_url, "https://paas.example.com");
     }

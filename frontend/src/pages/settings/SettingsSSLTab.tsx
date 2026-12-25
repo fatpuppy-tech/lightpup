@@ -1,165 +1,133 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Card } from '../../components/atoms/Card'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Button } from '../../components/atoms/Button'
+import { Card } from '../../components/atoms/Card'
 import { Input } from '../../components/atoms/Input'
-import { Label } from '../../components/atoms/Label'
+import { Textarea } from '../../components/atoms/Textarea'
 import { ConfirmModal } from '../../components/molecules/ConfirmModal'
-import { api } from '../../lib/api'
+import { FormField } from '../../components/molecules/FormField'
 import { useToast } from '../../contexts/ToastContext'
+import { api, type CertificateInfo, type Certificates } from '../../lib/api'
 
-type CertListItem = {
-  domain: string
-  is_ssl: boolean
-}
+const EMPTY = { domain: '', cert_pem: '', key_pem: '' }
 
-type CertificateInfo = {
-  domain: string
-  expires_at?: string | null
-  is_ssl: boolean
-}
-
-function errMessage(e: unknown): string {
-  return e instanceof Error ? e.message : 'Something went wrong'
+function describe(c: CertificateInfo): string {
+  if (!c.expires_at) return c.error ? 'No certificate' : 'Waiting for a certificate'
+  const date = new Date(c.expires_at)
+  const verb = date < new Date() ? 'Expired' : 'Expires'
+  return `${verb} ${date.toLocaleDateString()} · ${c.automatic ? 'renewed automatically' : 'uploaded'}`
 }
 
 export function SettingsSSLTab() {
   const { toast } = useToast()
-  const [list, setList] = useState<CertListItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [provisionDomain, setProvisionDomain] = useState('')
-  const [provisionEmail, setProvisionEmail] = useState('')
-  const [provisioning, setProvisioning] = useState(false)
-  const [uploadDomain, setUploadDomain] = useState('')
-  const [uploadCert, setUploadCert] = useState('')
-  const [uploadKey, setUploadKey] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const [deleteDomain, setDeleteDomain] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState(false)
-
-  const fetchList = useCallback(async () => {
-    try {
-      const data = await api<CertListItem[]>('/api/ssl/list')
-      setList(Array.isArray(data) ? data : [])
-    } catch (e) {
-      console.error('Failed to fetch certificates:', e)
-      toast(errMessage(e), 'error')
-      setList([])
-    } finally {
-      setLoading(false)
-    }
-  }, [toast])
+  const [data, setData] = useState<Certificates | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [upload, setUpload] = useState(EMPTY)
+  const [deleting, setDeleting] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    fetchList()
-  }, [fetchList])
+    api<Certificates>('/api/ssl/list')
+      .then(setData)
+      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load certificates.'))
+  }, [])
 
-  async function handleProvision() {
-    const domain = provisionDomain.trim()
-    if (!domain) {
-      toast('Domain is required', 'error')
-      return
-    }
-    setProvisioning(true)
+  /** Every change answers with the new list. */
+  async function change(path: string, init: RequestInit, message: string): Promise<boolean> {
+    setBusy(true)
     try {
-      await api<CertificateInfo>('/api/ssl/provision', {
-        method: 'POST',
-        body: JSON.stringify({
-          domain,
-          email: provisionEmail.trim() || undefined,
-        }),
-      })
-      toast(`Certificate provisioned for ${domain}. Ensure HTTP challenge is reachable.`, 'success')
-      setProvisionDomain('')
-      setProvisionEmail('')
-      await fetchList()
+      setData(await api<Certificates>(path, init))
+      toast(message, 'success')
+      return true
     } catch (e) {
-      toast(errMessage(e), 'error')
+      toast(e instanceof Error ? e.message : 'Something went wrong', 'error')
+      return false
     } finally {
-      setProvisioning(false)
+      setBusy(false)
     }
   }
 
-  async function handleUpload() {
-    const domain = uploadDomain.trim()
-    if (!domain) {
-      toast('Domain is required', 'error')
-      return
-    }
-    if (!uploadCert.trim()) {
-      toast('Certificate PEM is required', 'error')
-      return
-    }
-    if (!uploadKey.trim()) {
-      toast('Private key PEM is required', 'error')
-      return
-    }
-    setUploading(true)
-    try {
-      await api<CertificateInfo>('/api/ssl/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          domain,
-          cert_pem: uploadCert.trim(),
-          key_pem: uploadKey.trim(),
-        }),
-      })
-      toast(`Certificate uploaded for ${domain}`, 'success')
-      setUploadDomain('')
-      setUploadCert('')
-      setUploadKey('')
-      await fetchList()
-    } catch (e) {
-      toast(errMessage(e), 'error')
-    } finally {
-      setUploading(false)
-    }
+  const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+
+  async function handleUpload(e: FormEvent) {
+    e.preventDefault()
+    const domain = upload.domain.trim()
+    const ok = await change(
+      '/api/ssl/upload',
+      post({ ...upload, domain }),
+      `Certificate uploaded for ${domain}.`
+    )
+    if (ok) setUpload(EMPTY)
   }
 
   async function handleDelete() {
-    if (!deleteDomain) return
-    setDeleting(true)
-    try {
-      await api(`/api/ssl/delete/${encodeURIComponent(deleteDomain)}`, {
-        method: 'DELETE',
-      })
-      toast(`Certificate for ${deleteDomain} deleted`, 'success')
-      setDeleteDomain(null)
-      await fetchList()
-    } catch (e) {
-      toast(errMessage(e), 'error')
-    } finally {
-      setDeleting(false)
-    }
+    if (!deleting) return
+    const path = `/api/ssl/delete/${encodeURIComponent(deleting)}`
+    await change(path, { method: 'DELETE' }, `Certificate for ${deleting} removed.`)
+    setDeleting(null)
   }
 
   return (
     <div className="space-y-6 pt-4">
+      {data && !data.https && (
+        <Card className="border-amber-900/60">
+          <h3 className="text-sm font-semibold text-amber-300">HTTPS is off</h3>
+          <p className="mt-1 text-xs text-zinc-400">
+            Set <code>LIGHTPUP_HTTPS_PORT=443</code> and <code>LIGHTPUP_PORT=80</code>, then restart
+            LightPup. If a proxy in front of LightPup already handles HTTPS, leave this off.
+          </p>
+        </Card>
+      )}
+
       <Card>
         <h3 className="text-sm font-semibold text-zinc-100">Certificates</h3>
         <p className="mt-1 text-xs text-zinc-500">
-          Manage TLS certificates for your domains. Provision via Let&apos;s Encrypt (ACME) or upload
-          your own certificate and private key.
+          With HTTPS on, LightPup gets and renews free certificates from Let&apos;s Encrypt for the
+          dashboard and every application domain. The domain must point to this server, and port 80
+          must be reachable from the internet.
         </p>
-        {loading ? (
+        {error ? (
+          <p className="mt-4 text-xs text-red-400">{error}</p>
+        ) : !data ? (
           <p className="mt-4 text-xs text-zinc-500">Loading…</p>
-        ) : list.length === 0 ? (
-          <p className="mt-4 text-xs text-zinc-500">No certificates yet. Provision or upload one below.</p>
+        ) : data.certificates.length === 0 ? (
+          <p className="mt-4 text-xs text-zinc-500">
+            No certificates yet. Give an application a public domain, or upload a certificate below.
+          </p>
         ) : (
           <ul className="mt-4 space-y-2">
-            {list.map((c) => (
+            {data.certificates.map((c) => (
               <li
                 key={c.domain}
-                className="flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2"
               >
-                <span className="font-mono text-sm text-zinc-200">{c.domain}</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-zinc-400 hover:text-rose-400"
-                  onClick={() => setDeleteDomain(c.domain)}
-                >
-                  Remove
-                </Button>
+                <div className="min-w-0 flex-1">
+                  <p className="font-mono text-sm text-zinc-200">{c.domain}</p>
+                  <p className="text-xs text-zinc-500">{describe(c)}</p>
+                  {c.error && (
+                    <p className="mt-1 break-words text-xs text-red-400">Last attempt: {c.error}</p>
+                  )}
+                </div>
+                {data.https && (c.error || !c.expires_at) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      change(
+                        '/api/ssl/provision',
+                        post({ domain: c.domain }),
+                        `Got a certificate for ${c.domain}.`
+                      )
+                    }
+                  >
+                    {busy ? 'Working…' : 'Try now'}
+                  </Button>
+                )}
+                {c.expires_at && (
+                  <Button variant="ghost" size="sm" onClick={() => setDeleting(c.domain)}>
+                    Remove
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -167,93 +135,58 @@ export function SettingsSSLTab() {
       </Card>
 
       <Card>
-        <h3 className="text-sm font-semibold text-zinc-100">Provision with Let&apos;s Encrypt</h3>
+        <h3 className="text-sm font-semibold text-zinc-100">Upload a certificate</h3>
         <p className="mt-1 text-xs text-zinc-500">
-          Request a free certificate. Your domain must point to this server and HTTP (port 80) must
-          be reachable for the ACME challenge.
+          Used instead of an automatic one. You have to replace it yourself before it expires.
         </p>
-        <div className="mt-4 flex flex-wrap items-end gap-4">
-          <div className="min-w-[200px]">
-            <Label>Domain</Label>
+        <form onSubmit={handleUpload} className="mt-4 space-y-4">
+          <FormField label="Domain">
             <Input
-              value={provisionDomain}
-              onChange={(e) => setProvisionDomain(e.target.value)}
+              required
+              value={upload.domain}
+              onChange={(e) => setUpload({ ...upload, domain: e.target.value })}
               placeholder="app.example.com"
-              className="mt-1"
+              className="w-full"
             />
-          </div>
-          <div className="min-w-[200px]">
-            <Label>Email (optional)</Label>
-            <Input
-              type="email"
-              value={provisionEmail}
-              onChange={(e) => setProvisionEmail(e.target.value)}
-              placeholder="admin@example.com"
-              className="mt-1"
-            />
-          </div>
-          <Button onClick={handleProvision} disabled={provisioning}>
-            {provisioning ? 'Provisioning…' : 'Provision'}
-          </Button>
-        </div>
-      </Card>
-
-      <Card>
-        <h3 className="text-sm font-semibold text-zinc-100">Upload certificate</h3>
-        <p className="mt-1 text-xs text-zinc-500">
-          Paste an existing certificate (PEM) and private key for a domain.
-        </p>
-        <div className="mt-4 space-y-4">
-          <div>
-            <Label>Domain</Label>
-            <Input
-              value={uploadDomain}
-              onChange={(e) => setUploadDomain(e.target.value)}
-              placeholder="app.example.com"
-              className="mt-1"
-            />
-          </div>
-          <div>
-            <Label>Certificate (PEM)</Label>
-            <textarea
-              value={uploadCert}
-              onChange={(e) => setUploadCert(e.target.value)}
-              placeholder="-----BEGIN CERTIFICATE-----..."
-              className="mt-1 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-300 placeholder:text-zinc-600"
+          </FormField>
+          <FormField label="Certificate (PEM)" hint="Including intermediate certificates">
+            <Textarea
+              required
               rows={4}
+              value={upload.cert_pem}
+              onChange={(e) => setUpload({ ...upload, cert_pem: e.target.value })}
+              placeholder="-----BEGIN CERTIFICATE-----"
             />
-          </div>
-          <div>
-            <Label>Private key (PEM)</Label>
-            <textarea
-              value={uploadKey}
-              onChange={(e) => setUploadKey(e.target.value)}
-              placeholder="-----BEGIN PRIVATE KEY-----..."
-              className="mt-1 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-300 placeholder:text-zinc-600"
+          </FormField>
+          <FormField label="Private key (PEM)">
+            <Textarea
+              required
               rows={4}
+              value={upload.key_pem}
+              onChange={(e) => setUpload({ ...upload, key_pem: e.target.value })}
+              placeholder="-----BEGIN PRIVATE KEY-----"
             />
-          </div>
-          <Button onClick={handleUpload} disabled={uploading}>
-            {uploading ? 'Uploading…' : 'Upload'}
+          </FormField>
+          <Button type="submit" disabled={busy}>
+            Upload
           </Button>
-        </div>
+        </form>
       </Card>
 
       <ConfirmModal
-        open={deleteDomain !== null}
+        open={deleting !== null}
         title="Remove certificate"
         message={
-          deleteDomain ? (
-            <>Remove the certificate for <span className="font-mono">{deleteDomain}</span>? This cannot be undone.</>
-          ) : (
-            ''
-          )
+          <>
+            Remove the certificate for <span className="font-mono">{deleting}</span>? If HTTPS is on
+            and an application uses this domain, LightPup requests a new one.
+          </>
         }
         confirmLabel="Remove"
         onConfirm={handleDelete}
-        onCancel={() => setDeleteDomain(null)}
+        onCancel={() => setDeleting(null)}
         variant="danger"
-        loading={deleting}
+        loading={busy}
       />
     </div>
   )

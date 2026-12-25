@@ -5,10 +5,8 @@ use crate::{AppResult, Error};
 use super::{json_ids, Application, Database, ProxyApp};
 
 impl Database {
-    /// Insert an application together with its default environment.
     pub async fn create_application(&self, app: &Application) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
-        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO applications (id, project_id, name, domain, image, port, port_primary, \
              port_staging, repo_url, repo_branch, dockerfile_path, dockerfile_content, \
@@ -37,18 +35,8 @@ impl Database {
         .bind(&app.volumes)
         .bind(&app.database_kind)
         .bind(&now)
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?;
-        sqlx::query(
-            "INSERT INTO application_environments (id, application_id, name, is_default, created_at) \
-             VALUES (?1, ?2, 'production', 1, ?3)",
-        )
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(&app.id)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -103,6 +91,14 @@ impl Database {
             sqlx::query_as("SELECT * FROM applications WHERE domain = ?1 COLLATE NOCASE")
                 .bind(domain)
                 .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn get_applications_with_domain(&self) -> AppResult<Vec<Application>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM applications WHERE domain IS NOT NULL")
+                .fetch_all(&self.pool)
                 .await?,
         )
     }
@@ -172,11 +168,9 @@ impl Database {
     /// Applications for the proxy overview, limited to `project_ids` (`None` means all projects).
     pub async fn get_proxy_apps(&self, project_ids: Option<&[String]>) -> AppResult<Vec<ProxyApp>> {
         Ok(sqlx::query_as(
-            "SELECT a.id, a.name, a.domain, a.port, a.status, p.name AS project_name, \
-                    COALESCE(e.name, '') AS environment_name \
+            "SELECT a.id, a.name, a.domain, a.port, a.status, p.name AS project_name \
              FROM applications a \
              JOIN projects p ON a.project_id = p.id \
-             LEFT JOIN application_environments e ON a.id = e.application_id AND e.is_default = 1 \
              WHERE ?1 IS NULL OR a.project_id IN (SELECT value FROM json_each(?1)) \
              ORDER BY a.created_at DESC LIMIT 100",
         )

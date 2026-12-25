@@ -1,512 +1,452 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+//! HTTPS: the listener, the certificates it serves, and getting them from an ACME authority such as
+//! Let's Encrypt.
+//!
+//! Every domain has a directory with `cert.pem` and `key.pem`. A file named `automatic` marks
+//! certificates that LightPup requested and therefore renews; uploaded ones are left alone.
 
-use chrono::Utc;
-use rustls::pki_types::CertificateDer;
-use tokio::sync::RwLock;
+mod acme;
 
-use crate::{AppResult, Error};
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
-#[derive(Clone)]
-pub struct TlsManager {
-    data_dir: PathBuf,
-    cache: Arc<RwLock<TlsCache>>,
+use axum::{
+    extract::FromRequestParts,
+    http::{request::Parts, Extensions, HeaderMap},
+    Extension,
+};
+use chrono::{DateTime, Utc};
+use rustls::crypto::ring;
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
+use rustls::server::{ClientHello, ParsedCertificate, ResolvesServerCert, ServerConfig};
+use rustls::sign::CertifiedKey;
+
+use crate::config::Config;
+use crate::{deploy, router, AppResult, AppState, Error};
+
+const CHALLENGE_PATH: &str = "/.well-known/acme-challenge/";
+const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct Certificate {
+    key: Arc<CertifiedKey>,
+    not_before: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    automatic: bool,
 }
 
-#[derive(Default)]
-struct TlsCache;
+/// The last failed request for a domain. Authorities limit failures, so retries slow down.
+#[derive(Debug, Clone)]
+struct Failure {
+    message: String,
+    count: u32,
+    retry_at: DateTime<Utc>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct CertificateInfo {
+    pub domain: String,
+    /// Not set while there is no certificate.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Requested and renewed by LightPup.
+    pub automatic: bool,
+    /// Why the last request failed.
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct TlsManager {
+    dir: PathBuf,
+    acme: acme::Settings,
+    certificates: RwLock<HashMap<String, Certificate>>,
+    failures: Mutex<HashMap<String, Failure>>,
+    /// Token and answer of challenges in progress.
+    challenges: RwLock<HashMap<String, String>>,
+    /// One order at a time, so nobody requests the same certificate twice.
+    ordering: tokio::sync::Mutex<()>,
+}
 
 impl TlsManager {
-    pub fn new(data_dir: PathBuf) -> Self {
-        let cert_dir = data_dir.join("certs");
-        std::fs::create_dir_all(&cert_dir).ok();
+    pub fn new(config: &Config) -> AppResult<Self> {
+        let dir = config.data_dir.join("certs");
+        std::fs::create_dir_all(&dir)?;
+        restrict_to_owner(&dir)?;
+        let mut certificates = HashMap::new();
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let (path, domain) = (entry.path(), entry.file_name());
+            if !path.join("cert.pem").exists() {
+                continue;
+            }
+            let domain = domain.to_string_lossy().into_owned();
+            match load(&path, &domain) {
+                Ok(certificate) => drop(certificates.insert(domain, certificate)),
+                Err(e) => tracing::warn!("Ignoring the certificate for {domain}: {e}"),
+            }
+        }
+        Ok(Self {
+            acme: acme::Settings {
+                directory: config.acme_directory.clone(),
+                root: config.acme_root.clone(),
+                account_file: dir.join("account.json"),
+            },
+            dir,
+            certificates: RwLock::new(certificates),
+            failures: Mutex::default(),
+            challenges: RwLock::default(),
+            ordering: tokio::sync::Mutex::default(),
+        })
+    }
 
-        Self {
-            data_dir: cert_dir,
-            cache: Arc::new(RwLock::new(TlsCache)),
+    /// Whether HTTPS works for this domain right now.
+    pub fn is_secured(&self, domain: &str) -> bool {
+        read(&self.certificates)
+            .get(domain)
+            .is_some_and(|c| c.expires_at > Utc::now())
+    }
+
+    /// The answer to an authority that checks whether a domain leads here.
+    pub fn challenge_answer(&self, path: &str) -> Option<String> {
+        let token = path.strip_prefix(CHALLENGE_PATH)?;
+        read(&self.challenges).get(token).cloned()
+    }
+
+    /// Existing certificates, and the state of `wanted` domains that have none.
+    pub fn list(&self, wanted: Vec<String>) -> Vec<CertificateInfo> {
+        let certificates = read(&self.certificates);
+        let failures = lock(&self.failures);
+        let mut list: BTreeMap<String, CertificateInfo> = BTreeMap::new();
+        for domain in certificates.keys().cloned().chain(wanted) {
+            let certificate = certificates.get(&domain);
+            let info = CertificateInfo {
+                expires_at: certificate.map(|c| c.expires_at),
+                automatic: certificate.map_or(true, |c| c.automatic),
+                error: failures.get(&domain).map(|f| f.message.clone()),
+                domain: domain.clone(),
+            };
+            list.insert(domain, info);
+        }
+        list.into_values().collect()
+    }
+
+    /// Check and store a certificate the user supplies.
+    pub fn upload(&self, domain: &str, cert_pem: &str, key_pem: &str) -> AppResult<()> {
+        let certificate = parse(domain, cert_pem.as_bytes(), key_pem.as_bytes(), false)?;
+        if certificate.expires_at <= Utc::now() {
+            return Err(Error::InvalidInput("The certificate has expired".into()));
+        }
+        self.store(domain, cert_pem, key_pem, certificate)
+    }
+
+    pub fn delete(&self, domain: &str) -> AppResult<()> {
+        if write(&self.certificates).remove(domain).is_none() {
+            return Err(Error::NotFound(format!("No certificate for {domain}")));
+        }
+        std::fs::remove_dir_all(self.dir.join(domain))?;
+        Ok(())
+    }
+
+    /// Get a certificate from the authority.
+    pub async fn request(&self, domain: &str) -> AppResult<()> {
+        let _guard = self.ordering.lock().await;
+        tracing::info!("Requesting a certificate for {domain}");
+        let result = match acme::order(&self.acme, domain, &self.challenges).await {
+            Ok((cert_pem, key_pem)) => parse(domain, cert_pem.as_bytes(), key_pem.as_bytes(), true)
+                .and_then(|certificate| self.store(domain, &cert_pem, &key_pem, certificate)),
+            Err(e) => Err(e),
+        };
+        let mut failures = lock(&self.failures);
+        match &result {
+            Ok(()) => {
+                tracing::info!("Got a certificate for {domain}");
+                failures.remove(domain);
+            }
+            Err(e) => {
+                tracing::warn!("No certificate for {domain}: {e}");
+                let count = failures.get(domain).map_or(0, |f| f.count) + 1;
+                let failure = Failure {
+                    message: e.to_string(),
+                    count,
+                    retry_at: Utc::now() + retry_delay(count),
+                };
+                failures.insert(domain.to_string(), failure);
+            }
+        }
+        result
+    }
+
+    fn is_due(&self, domain: &str) -> bool {
+        let now = Utc::now();
+        if lock(&self.failures)
+            .get(domain)
+            .is_some_and(|f| f.retry_at > now)
+        {
+            return false;
+        }
+        match read(&self.certificates).get(domain) {
+            Some(c) => c.automatic && now >= renewal_time(c.not_before, c.expires_at),
+            None => true,
         }
     }
 
-    pub fn cert_dir(&self) -> &PathBuf {
-        &self.data_dir
-    }
-
-    pub fn http_challenge_path(&self) -> PathBuf {
-        self.data_dir.join(".well-known").join("acme-challenge")
-    }
-
-    fn domain_dir(&self, domain: &str) -> PathBuf {
-        self.data_dir.join(domain)
-    }
-
-    pub async fn has_certificate(&self, domain: &str) -> bool {
-        self.domain_dir(domain).join("cert.pem").exists()
-            && self.domain_dir(domain).join("key.pem").exists()
-    }
-
-    pub async fn provision_certificate(
-        &self,
-        domain: &str,
-        email: Option<&str>,
-    ) -> AppResult<CertificateInfo> {
-        tracing::info!("Provisioning certificate for domain: {}", domain);
-
-        std::fs::create_dir_all(self.domain_dir(domain))?;
-
-        let email = email.unwrap_or("admin@example.com");
-
-        let (private_key_pem, csr_der) = generate_csr_and_key(domain)?;
-
-        let directory = get_lets_encrypt_directory().await?;
-
-        let account_url = register_account(&directory, email).await?;
-
-        let order_url = create_order(&directory, &account_url, domain).await?;
-
-        let (auth_url, challenge) = poll_for_authorization(&order_url).await?;
-
-        self.store_http_challenge(&challenge.token, &challenge.key_authorization)
-            .await?;
-
-        trigger_challenge_validation(&challenge.url).await?;
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-
-        check_challenge_status(&auth_url).await?;
-
-        let cert_url = finalize_order(&directory, &order_url, &account_url, &csr_der).await?;
-
-        let cert_pem = download_certificate(&cert_url).await?;
-
-        let fullchain = cert_pem.clone();
-
-        std::fs::write(self.domain_dir(domain).join("fullchain.pem"), &fullchain)?;
-        std::fs::write(self.domain_dir(domain).join("cert.pem"), &fullchain)?;
-        std::fs::write(self.domain_dir(domain).join("key.pem"), &private_key_pem)?;
-
-        self.clear_http_challenge(&challenge.token).await;
-
-        let info = CertificateInfo {
-            domain: domain.to_string(),
-            expires_at: Some(extract_expiry(&fullchain)),
-            is_ssl: true,
-        };
-
-        tracing::info!("Certificate provisioned successfully for {}", domain);
-
-        Ok(info)
-    }
-
-    pub async fn upload_certificate(
+    fn store(
         &self,
         domain: &str,
         cert_pem: &str,
         key_pem: &str,
-    ) -> AppResult<CertificateInfo> {
-        tracing::info!("Uploading certificate for domain: {}", domain);
-
-        std::fs::create_dir_all(self.domain_dir(domain))?;
-
-        std::fs::write(self.domain_dir(domain).join("cert.pem"), cert_pem)?;
-        std::fs::write(self.domain_dir(domain).join("key.pem"), key_pem)?;
-
-        let fullchain = cert_pem.to_string();
-        std::fs::write(self.domain_dir(domain).join("fullchain.pem"), &fullchain)?;
-
-        let info = CertificateInfo {
-            domain: domain.to_string(),
-            expires_at: Some(extract_expiry(&fullchain)),
-            is_ssl: true,
-        };
-
-        tracing::info!("Certificate uploaded successfully for {}", domain);
-
-        Ok(info)
-    }
-
-    async fn store_http_challenge(&self, token: &str, key_auth: &str) -> AppResult<()> {
-        let challenge_dir = self.data_dir.join(".well-known").join("acme-challenge");
-        std::fs::create_dir_all(&challenge_dir)?;
-        std::fs::write(challenge_dir.join(token), key_auth)?;
-        Ok(())
-    }
-
-    async fn clear_http_challenge(&self, token: &str) {
-        let challenge_path = self
-            .data_dir
-            .join(".well-known")
-            .join("acme-challenge")
-            .join(token);
-        std::fs::remove_file(challenge_path).ok();
-    }
-
-    pub async fn delete_certificate(&self, domain: &str) -> AppResult<()> {
-        let dir = self.domain_dir(domain);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+        certificate: Certificate,
+    ) -> AppResult<()> {
+        let dir = self.dir.join(domain);
+        std::fs::create_dir_all(&dir)?;
+        let marker = dir.join("automatic");
+        if certificate.automatic {
+            write_private(&marker, "")?;
+        } else if marker.exists() {
+            std::fs::remove_file(marker)?;
         }
-
+        write_private(&dir.join("key.pem"), key_pem)?;
+        write_private(&dir.join("cert.pem"), cert_pem)?;
+        write(&self.certificates).insert(domain.to_string(), certificate);
         Ok(())
     }
 }
 
-fn generate_csr_and_key(domain: &str) -> AppResult<(String, Vec<u8>)> {
-    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-
-    let mut rng = rand::thread_rng();
-    let bits = 2048;
-    let key = rsa::RsaPrivateKey::new(&mut rng, bits)
-        .map_err(|e| Error::Internal(format!("Failed to generate RSA key: {}", e)))?;
-
-    let private_key_pem = key
-        .to_pkcs8_pem(LineEnding::CRLF)
-        .map_err(|e| Error::Internal(format!("Failed to encode private key: {}", e)))?
-        .to_string();
-
-    let key_pair = rcgen::KeyPair::from_pem(&private_key_pem)
-        .map_err(|e| Error::Internal(format!("Failed to create key pair: {}", e)))?;
-
-    let mut distinguished_name = rcgen::DistinguishedName::new();
-    distinguished_name.push(rcgen::DnType::CommonName, domain);
-
-    let mut params = rcgen::CertificateParams::default();
-    params.distinguished_name = distinguished_name;
-
-    let cert = params
-        .self_signed(&key_pair)
-        .map_err(|e| Error::Internal(format!("Failed to create self-signed cert: {}", e)))?;
-
-    let csr_der = cert.der();
-
-    Ok((private_key_pem, csr_der.to_vec()))
-}
-
-#[derive(serde::Deserialize)]
-struct LeDirectory {
-    newNonce: String,
-    newAccount: String,
-    newOrder: String,
-    revokeCert: String,
-}
-
-async fn get_lets_encrypt_directory() -> AppResult<LeDirectory> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://acme-v02.api.letsencrypt.org/directory")
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to get directory: {}", e)))?;
-
-    resp.json::<LeDirectory>()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to parse directory: {}", e)))
-}
-
-#[derive(serde::Deserialize)]
-struct LeAccount {
-    id: String,
-}
-
-async fn register_account(directory: &LeDirectory, email: &str) -> AppResult<String> {
-    let client = reqwest::Client::new();
-
-    let payload = serde_json::json!({
-        "termsOfServiceAgreed": true,
-        "contact": [format!("mailto:{}", email)]
-    });
-
-    let resp = client
-        .post(&directory.newAccount)
-        .header("Content-Type", "application/jose+json")
-        .json(&new_jose_header())
-        .body(serialize_jws_payload(&payload))
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to register account: {}", e)))?;
-
-    let location = resp
-        .headers()
-        .get("location")
-        .cloned()
-        .map(|h| h.to_str().unwrap().to_string());
-
-    let account: LeAccount = resp
-        .json()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to parse account: {}", e)))?;
-
-    Ok(location.unwrap_or(account.id))
-}
-
-fn new_jose_header() -> serde_json::Value {
-    serde_json::json!({
-        "alg": "RS256",
-        "jwk": {
-            "kty": "RSA",
-            "n": "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw",
-            "e": "AQAB"
-        }
-    })
-}
-
-fn serialize_jws_payload(payload: &serde_json::Value) -> String {
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-
-    let protected = BASE64.encode(serde_json::to_string(&new_jose_header()).unwrap());
-    let payload_b64 = BASE64.encode(payload.to_string());
-    format!(
-        "{{\"protected\":\"{}\",\"payload\":\"{}\",\"signature\":\"\"}}",
-        protected, payload_b64
-    )
-}
-
-async fn create_order(
-    directory: &LeDirectory,
-    account_url: &str,
-    domain: &str,
-) -> AppResult<String> {
-    let client = reqwest::Client::new();
-
-    let payload = serde_json::json!({
-        "identifiers": [{"type": "dns", "value": domain}]
-    });
-
-    let resp = client
-        .post(&directory.newOrder)
-        .header("Content-Type", "application/jose+json")
-        .header("Location", account_url)
-        .json(&new_jose_header())
-        .body(serialize_jws_payload(&payload))
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to create order: {}", e)))?;
-
-    let location = resp
-        .headers()
-        .get("location")
-        .cloned()
-        .ok_or_else(|| Error::Internal("No location header".to_string()))?;
-
-    Ok(location.to_str().unwrap().to_string())
-}
-
-#[derive(serde::Deserialize)]
-struct LeOrder {
-    authorizations: Vec<String>,
-    finalize: String,
-}
-
-#[derive(serde::Deserialize)]
-struct LeAuthorization {
-    challenges: Vec<LeChallenge>,
-}
-
-#[derive(serde::Deserialize, Clone)]
-struct LeChallenge {
-    #[serde(rename = "type")]
-    challenge_type: String,
-    token: String,
-    url: String,
-    #[serde(rename = "keyAuthorization")]
-    key_authorization: String,
-}
-
-async fn poll_for_authorization(order_url: &str) -> AppResult<(String, LeChallenge)> {
-    let client = reqwest::Client::new();
-
-    for _ in 0..10 {
-        let resp = client
-            .get(order_url)
-            .header("Content-Type", "application/jose+json")
-            .send()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to poll order: {}", e)))?;
-
-        let order: LeOrder = resp
-            .json()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to parse order: {}", e)))?;
-
-        if !order.authorizations.is_empty() {
-            let auth_url = &order.authorizations[0];
-
-            let resp = client
-                .get(auth_url)
-                .send()
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to get authorization: {}", e)))?;
-
-            let authz: LeAuthorization = resp
-                .json()
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to parse authorization: {}", e)))?;
-
-            if let Some(challenge) = authz
-                .challenges
-                .into_iter()
-                .find(|c| c.challenge_type == "http-01")
-            {
-                return Ok((auth_url.clone(), challenge));
-            }
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+impl ResolvesServerCert for TlsManager {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let domain = hello.server_name()?.to_ascii_lowercase();
+        let certificates = read(&self.certificates);
+        certificates.get(&domain).map(|c| c.key.clone())
     }
-
-    Err(Error::Internal("Authorization timeout".to_string()))
 }
 
-async fn trigger_challenge_validation(challenge_url: &str) -> AppResult<()> {
-    let client = reqwest::Client::new();
-
-    client
-        .post(challenge_url)
-        .header("Content-Type", "application/jose+json")
-        .json(&new_jose_header())
-        .body("{}")
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to trigger challenge: {}", e)))?;
-
+/// Serve the application over HTTPS until `handle` is shut down.
+pub async fn serve(
+    state: AppState,
+    listener: TcpListener,
+    handle: axum_server::Handle,
+) -> anyhow::Result<()> {
+    let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(state.tls.clone());
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config));
+    let app = router(state).layer(Extension(OverTls));
+    listener.set_nonblocking(true)?;
+    axum_server::from_tcp_rustls(listener, config)
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+        .await?;
     Ok(())
 }
 
-async fn check_challenge_status(auth_url: &str) -> AppResult<()> {
-    let client = reqwest::Client::new();
-
-    for _ in 0..10 {
-        let resp = client
-            .get(auth_url)
-            .send()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to check challenge: {}", e)))?;
-
-        let authz: LeAuthorization = resp
-            .json()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to parse: {}", e)))?;
-
-        if let Some(challenge) = authz
-            .challenges
-            .iter()
-            .find(|c| c.challenge_type == "http-01")
-        {
-            if !challenge.key_authorization.is_empty() {
-                return Ok(());
-            }
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-    }
-
-    Err(Error::Internal("Challenge validation timeout".to_string()))
-}
-
-async fn finalize_order(
-    directory: &LeDirectory,
-    order_url: &str,
-    account_url: &str,
-    csr_der: &[u8],
-) -> AppResult<String> {
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-
-    let client = reqwest::Client::new();
-
-    let payload = serde_json::json!({
-        "csr": BASE64.encode(csr_der)
-    });
-
-    let resp = client
-        .post(order_url)
-        .header("Content-Type", "application/jose+json")
-        .header("Location", account_url)
-        .json(&new_jose_header())
-        .body(serialize_jws_payload(&payload))
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to finalize order: {}", e)))?;
-
-    let location = resp
-        .headers()
-        .get("location")
-        .cloned()
-        .ok_or_else(|| Error::Internal("No location header".to_string()))?;
-
-    Ok(location.to_str().unwrap().to_string())
-}
-
-#[derive(serde::Deserialize)]
-struct LeCertificate {
-    certificate: String,
-}
-
-async fn download_certificate(cert_url: &str) -> AppResult<String> {
-    let client = reqwest::Client::new();
-
-    let resp = client
-        .get(cert_url)
-        .send()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to download certificate: {}", e)))?;
-
-    let cert: LeCertificate = resp
-        .json()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to parse certificate: {}", e)))?;
-
-    Ok(cert.certificate)
-}
-
-fn extract_expiry(cert_data: &str) -> String {
-    if let Ok(certs) = load_certs(cert_data.as_bytes()) {
-        if let Some(cert) = certs.first() {
-            if let Ok(parsed) = x509_parser::parse_x509_certificate(cert.as_ref()) {
-                let not_after = parsed.1.validity().not_after;
-                if let Ok(s) = not_after.to_rfc2822() {
-                    return s;
+/// Get missing certificates and renew old ones, forever.
+pub async fn keep_certificates(state: AppState) {
+    loop {
+        match wanted_domains(&state).await {
+            Ok(domains) => {
+                for domain in domains {
+                    if state.tls.is_due(&domain) {
+                        // Logged and remembered for the certificates page.
+                        let _ = state.tls.request(&domain).await;
+                    }
                 }
             }
+            Err(e) => tracing::warn!("Looking for domains without certificate: {e}"),
+        }
+        tokio::time::sleep(CHECK_INTERVAL).await;
+    }
+}
+
+/// Domains that should have a certificate: the dashboard's and those of applications on this server.
+/// Empty while HTTPS is off.
+pub async fn wanted_domains(state: &AppState) -> AppResult<Vec<String>> {
+    let mut domains = Vec::new();
+    if state.config.https_listen.is_none() {
+        return Ok(domains);
+    }
+    let app_url = state.config.app_url.parse::<axum::http::Uri>().ok();
+    if let Some(host) = app_url.as_ref().and_then(|url| url.host()) {
+        domains.push(host.to_ascii_lowercase());
+    }
+    for app in state.db.get_applications_with_domain().await? {
+        if deploy::is_local(state, &app).await? {
+            domains.extend(app.domain.map(|d| d.to_ascii_lowercase()));
         }
     }
-    Utc::now().to_rfc3339()
+    domains.retain(|d| is_public_name(d));
+    domains.sort();
+    domains.dedup();
+    Ok(domains)
 }
 
-fn load_certs(data: &[u8]) -> AppResult<Vec<CertificateDer<'static>>> {
-    let mut cursor = std::io::Cursor::new(data);
-    let mut certs = Vec::new();
+/// No authority issues certificates for addresses and names that only exist locally.
+fn is_public_name(domain: &str) -> bool {
+    let last = domain.rsplit('.').next().unwrap_or_default();
+    let local = ["localhost", "local", "internal", "lan", "test", "arpa"];
+    domain.contains('.') && domain.parse::<IpAddr>().is_err() && !local.contains(&last)
+}
 
-    loop {
-        match rustls_pemfile::read_one(&mut cursor) {
-            Ok(Some(rustls_pemfile::Item::X509Certificate(cert))) => certs.push(cert),
-            Ok(None) => break,
-            Err(e) => return Err(Error::Internal(format!("Failed to read cert: {}", e))),
-            _ => continue,
+/// After two thirds of its life, which leaves weeks for retries.
+fn renewal_time(not_before: DateTime<Utc>, expires_at: DateTime<Utc>) -> DateTime<Utc> {
+    expires_at - (expires_at - not_before) / 3
+}
+
+/// 15 minutes, doubling up to a day.
+fn retry_delay(failures: u32) -> chrono::Duration {
+    let minutes = 15 * 2_i64.pow(failures.saturating_sub(1).min(7));
+    chrono::Duration::minutes(minutes.min(24 * 60))
+}
+
+/// Marks requests that arrived through [`serve`].
+#[derive(Clone, Copy)]
+struct OverTls;
+
+/// Whether the client uses HTTPS, with LightPup itself or with a proxy in front of it.
+#[derive(Clone, Copy)]
+pub struct IsHttps(pub bool);
+
+impl IsHttps {
+    pub fn of(extensions: &Extensions, headers: &HeaderMap) -> Self {
+        let proto = headers.get("x-forwarded-proto");
+        Self(Self::direct(extensions) || proto.is_some_and(|p| p.as_bytes() == b"https"))
+    }
+
+    pub fn direct(extensions: &Extensions) -> bool {
+        extensions.get::<OverTls>().is_some()
+    }
+}
+
+#[axum::async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for IsHttps {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self::of(&parts.extensions, &parts.headers))
+    }
+}
+
+fn load(dir: &Path, domain: &str) -> AppResult<Certificate> {
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    let automatic = dir.join("automatic").exists();
+    parse(
+        domain,
+        &std::fs::read(cert)?,
+        &std::fs::read(key)?,
+        automatic,
+    )
+}
+
+/// Read a certificate chain and its key, and check that they belong together and to `domain`.
+fn parse(domain: &str, cert_pem: &[u8], key_pem: &[u8], automatic: bool) -> AppResult<Certificate> {
+    let invalid = |message: String| Error::InvalidInput(message);
+    let chain = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| invalid(format!("The certificate is not valid PEM: {e}")))?;
+    let first = chain
+        .first()
+        .ok_or_else(|| invalid("No certificate found in the PEM text".into()))?;
+    let unreadable = |_| invalid("The certificate cannot be read".into());
+
+    let name = ServerName::try_from(domain).map_err(|e| invalid(e.to_string()))?;
+    let parsed = ParsedCertificate::try_from(first).map_err(|e| invalid(e.to_string()))?;
+    rustls::client::verify_server_name(&parsed, &name)
+        .map_err(|_| invalid(format!("The certificate is not for {domain}")))?;
+    let (_, x509) = x509_parser::parse_x509_certificate(first).map_err(unreadable)?;
+    let time = |t: x509_parser::time::ASN1Time| {
+        DateTime::from_timestamp(t.timestamp(), 0)
+            .ok_or_else(|| invalid("The certificate has an invalid date".into()))
+    };
+    let not_before = time(x509.validity().not_before)?;
+    let expires_at = time(x509.validity().not_after)?;
+
+    let key = PrivateKeyDer::from_pem_slice(key_pem)
+        .map_err(|_| invalid("No private key found in the PEM text".into()))?;
+    let key = CertifiedKey::from_der(chain, key, &ring::default_provider())
+        .map_err(|e| invalid(format!("The private key does not fit: {e}")))?;
+    Ok(Certificate {
+        key: Arc::new(key),
+        not_before,
+        expires_at,
+        automatic,
+    })
+}
+
+/// Replace a file in one step, readable by its owner only.
+fn write_private(path: &Path, content: &str) -> AppResult<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content.as_bytes())?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn restrict_to_owner(dir: &Path) -> AppResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::set_permissions(
+        dir,
+        std::fs::Permissions::from_mode(0o700),
+    )?)
+}
+
+fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_public_names_get_certificates() {
+        for name in ["example.com", "app.example.co.uk"] {
+            assert!(is_public_name(name), "{name}");
+        }
+        for name in ["localhost", "x.preview.localhost", "nas.local", "10.0.0.1"] {
+            assert!(!is_public_name(name), "{name}");
         }
     }
 
-    if certs.is_empty() {
-        return Err(Error::InvalidInput("No certificates found".to_string()));
+    #[test]
+    fn retries_slow_down() {
+        let minutes: Vec<_> = [1, 2, 3, 7, 8, 100]
+            .map(|n| retry_delay(n).num_minutes())
+            .into();
+        assert_eq!(minutes, [15, 30, 60, 960, 1440, 1440]);
     }
 
-    Ok(certs)
-}
+    #[test]
+    fn renewal_after_two_thirds() {
+        let day = |d| DateTime::from_timestamp(d * 86_400_i64, 0).unwrap();
+        assert_eq!(renewal_time(day(0), day(90)), day(60));
+    }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CertificateInfo {
-    pub domain: String,
-    pub expires_at: Option<String>,
-    pub is_ssl: bool,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ProvisionRequest {
-    pub domain: String,
-    pub email: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct UploadCertificateRequest {
-    pub domain: String,
-    pub cert_pem: String,
-    pub key_pem: String,
+    #[test]
+    fn certificates_are_checked() {
+        let own = rcgen::generate_simple_self_signed(["a.example.com".to_string()]).unwrap();
+        let other = rcgen::generate_simple_self_signed(["a.example.com".to_string()]).unwrap();
+        let (cert, key) = (own.cert.pem(), own.key_pair.serialize_pem());
+        let check = |domain: &str, cert: &str, key: &str| {
+            parse(domain, cert.as_bytes(), key.as_bytes(), false)
+                .map(drop)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(check("a.example.com", &cert, &key), Ok(()));
+        let error = |r: Result<(), String>| r.unwrap_err();
+        assert!(error(check("b.example.com", &cert, &key)).contains("not for b.example.com"));
+        assert!(error(check("a.example.com", "x", &key)).contains("No certificate"));
+        assert!(error(check("a.example.com", &cert, "x")).contains("No private key"));
+        let other_key = other.key_pair.serialize_pem();
+        assert!(error(check("a.example.com", &cert, &other_key)).contains("does not fit"));
+    }
 }

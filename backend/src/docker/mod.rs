@@ -12,6 +12,7 @@ use bollard::network::CreateNetworkOptions;
 use bollard::service::{
     EndpointSettings, HealthConfig, HostConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
 };
+use bollard::volume::ListVolumesOptions;
 use bollard::Docker;
 use futures_util::StreamExt;
 
@@ -170,13 +171,28 @@ impl DockerManager {
         ignore_missing(self.client.stop_container(name, Some(options)).await)
     }
 
-    /// Remove a container, running or not; fine if it does not exist. Named volumes are kept.
+    /// Remove a container, running or not; fine if it does not exist. Volumes are kept.
     pub async fn remove_container(&self, name: &str) -> AppResult<()> {
         let options = RemoveContainerOptions {
             force: true,
             ..Default::default()
         };
         ignore_missing(self.client.remove_container(name, Some(options)).await)
+    }
+
+    /// Delete all volumes whose name is or starts with `prefix`, including their data.
+    pub async fn delete_volumes(&self, prefix: &str) -> AppResult<()> {
+        let options = ListVolumesOptions {
+            filters: HashMap::from([("name", vec![prefix])]),
+        };
+        let found = self.client.list_volumes(Some(options)).await?;
+        for volume in found.volumes.unwrap_or_default() {
+            // Docker's filter also matches in the middle of a name.
+            if volume.name.starts_with(prefix) {
+                ignore_missing(self.client.remove_volume(&volume.name, None).await)?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn container_state(&self, name: &str) -> AppResult<ContainerState> {

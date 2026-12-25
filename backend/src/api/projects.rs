@@ -1,4 +1,4 @@
-//! Projects: members, shared environment variables, and the older project-level environments.
+//! Projects: members and shared environment variables.
 
 use crate::api::applications::remove_in_background;
 use crate::api::auth::CurrentUser;
@@ -7,7 +7,7 @@ use crate::api::permissions::{
     require_project_view, roles, valid_role, visible_project_ids,
 };
 use crate::api::validate::{valid_env_key, valid_name, NAME_MAX_LEN};
-use crate::db::{EnvVar, Environment, Project, ProjectMember};
+use crate::db::{EnvVar, Project, ProjectMember};
 use crate::{AppResult, AppState, Error};
 use axum::{
     extract::{Path, State},
@@ -23,10 +23,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/:id", get(get_project).delete(delete_project))
         .route(
-            "/api/projects/:id/environments",
-            get(list_environments).post(create_environment),
-        )
-        .route(
             "/api/projects/:id/members",
             get(list_members).post(add_member),
         )
@@ -39,12 +35,6 @@ pub fn routes() -> Router<AppState> {
 struct CreateProject {
     name: String,
     description: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CreateEnvironment {
-    name: String,
-    is_production: bool,
 }
 
 #[derive(Deserialize)]
@@ -110,31 +100,6 @@ async fn delete_project(
     state.db.delete_project(&id).await?;
     remove_in_background(&state, removed);
     Ok(Json(serde_json::json!({ "deleted": true })))
-}
-
-async fn list_environments(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(id): Path<String>,
-) -> AppResult<Json<Vec<Environment>>> {
-    require_project_view(&state, &user, &id).await?;
-    Ok(Json(state.db.get_environments(&id).await?))
-}
-
-async fn create_environment(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(project_id): Path<String>,
-    Json(payload): Json<CreateEnvironment>,
-) -> AppResult<Json<Environment>> {
-    require_project_edit(&state, &user, &project_id).await?;
-    let name = valid_name(&payload.name, NAME_MAX_LEN)?;
-    let id = Uuid::new_v4().to_string();
-    state
-        .db
-        .create_environment(&id, &project_id, name, payload.is_production)
-        .await?;
-    Ok(Json(state.db.get_environment(&id).await?))
 }
 
 async fn list_members(

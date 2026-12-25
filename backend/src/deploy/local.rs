@@ -209,8 +209,9 @@ pub(super) async fn compose_logs(app: &Application, tail: usize) -> AppResult<St
     compose_output(app, &["logs", "--no-color", "--tail", &tail.to_string()]).await
 }
 
+/// Also deletes the project's volumes.
 pub(super) async fn compose_down(app: &Application) -> AppResult<()> {
-    compose_output(app, &["down", "--remove-orphans"])
+    compose_output(app, &["down", "--remove-orphans", "--volumes"])
         .await
         .map(drop)
 }

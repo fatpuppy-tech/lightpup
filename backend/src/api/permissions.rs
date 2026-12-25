@@ -2,7 +2,7 @@
 //!
 //! **Roles (global):**
 //! - **admin**: everything, in every project.
-//! - **member**: create projects, manage servers, use the terminal. In projects: see below.
+//! - **member**: create projects, manage servers. In projects: see below.
 //! - **viewer**: read-only.
 //!
 //! **Projects:** everyone but a global admin only sees projects they are a member of, and their
@@ -22,7 +22,7 @@ pub mod roles {
 
 /// Keys stored in `user_permissions`.
 pub mod permission_keys {
-    /// Open a shell on a server.
+    /// Open a shell on a server. Not part of the member role: a shell is full control.
     pub const TERMINAL: &str = "terminal";
     /// Create, edit and delete servers.
     pub const MANAGE_SERVERS: &str = "manage_servers";
@@ -84,9 +84,12 @@ async fn require_member_or(
     forbidden(message)
 }
 
+/// Only admins, and users who were given this permission.
 pub async fn require_terminal(state: &AppState, user: &CurrentUser) -> AppResult<()> {
-    let message = "Terminal access is not allowed for your account";
-    require_member_or(state, user, permission_keys::TERMINAL, message).await
+    if user.is_admin() || has_permission(state, user, permission_keys::TERMINAL).await? {
+        return Ok(());
+    }
+    forbidden("Terminal access is not allowed for your account")
 }
 
 pub async fn require_manage_servers(state: &AppState, user: &CurrentUser) -> AppResult<()> {

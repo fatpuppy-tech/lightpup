@@ -164,32 +164,36 @@ async fn writes_from_other_origins_are_rejected() {
 }
 
 #[tokio::test]
-async fn app_environments_are_scoped_to_their_application() {
+async fn members_need_permission_for_the_terminal() {
     let app = TestApp::new().await;
     let admin = app.admin().await;
-    let project = app.project(&admin, "p").await;
-    let a = app.application(&admin, &project, json!({})).await;
-    let b = app
-        .application(&admin, &project, json!({ "port": 8090 }))
-        .await;
-    let (_, envs) = app
-        .get(
-            &admin,
-            &format!(
-                "/api/applications/{}/environments",
-                a["id"].as_str().unwrap()
-            ),
-        )
-        .await;
-    let env_of_a = envs[0]["id"].as_str().unwrap();
-    let b_id = b["id"].as_str().unwrap();
-    let (status, _) = app
-        .get(
-            &admin,
-            &format!("/api/applications/{b_id}/environments/{env_of_a}"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let member = app.user(&admin, "mia", "member").await;
+    let body = json!({ "name": "local", "address": "localhost" });
+    let (_, server) = app.post(&admin, "/api/servers", body).await;
+    let id = server["id"].as_str().unwrap();
+    let address = common::serve(lightpup::router(app.state.clone())).await;
+    let url = format!("http://{address}/api/servers/{id}/terminal/ws");
+    let open = |session: String| {
+        let request = reqwest::Client::new()
+            .get(&url)
+            .header("Cookie", session)
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(open(admin.clone()).await, 101);
+    assert_eq!(open(member.clone()).await, 403);
+
+    let (_, users) = app.get(&admin, "/api/users").await;
+    let mut users = users.as_array().unwrap().iter();
+    let mia = users.find(|u| u["username"] == "mia").unwrap();
+    let path = format!("/api/users/{}/permissions", mia["id"].as_str().unwrap());
+    let body = json!({ "permissions": ["terminal"] });
+    let (status, _) = app.call(&admin, Method::PUT, &path, body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(open(member).await, 101);
 }
 
 fn push(signature: Option<String>, body: &str) -> Request<Body> {

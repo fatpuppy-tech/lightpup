@@ -82,11 +82,11 @@ export function SettingsGeneralTab() {
 
       <Card>
         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-          Configuration files & environment
+          Configuration
         </h3>
         <p className="mt-2 text-xs text-zinc-500">
           Advanced settings such as logging, ports, TLS certificates, and Git authentication are
-          managed via environment variables and configuration files on the host. Updating those
+          set with environment variables on the host. Updating those
           values typically requires restarting the LightPup process.
         </p>
       </Card>

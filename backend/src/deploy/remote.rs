@@ -3,7 +3,7 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use super::log::DeployLog;
-use super::{app_volumes, container_env, slug};
+use super::{app_volumes, container_env, slug, volume_prefix};
 use crate::db::{Application, Node};
 use crate::ssh::{shell_quote, SshTarget};
 use crate::{AppResult, AppState, Error};
@@ -137,10 +137,15 @@ pub(super) async fn logs(
     .await
 }
 
+/// Remove the container and delete the application's volumes.
 pub(super) async fn remove(state: &AppState, app: &Application, server: &Node) -> AppResult<()> {
-    output(state, server, &["docker", "rm", "-f", &container_name(app)])
-        .await
-        .map(drop)
+    // Both names consist of a fixed prefix and a UUID, so they need no quoting.
+    let script = format!(
+        "docker rm -f {} && docker volume ls -q --filter name={} | xargs -r docker volume rm",
+        container_name(app),
+        volume_prefix(&app.id)
+    );
+    output(state, server, &[&script]).await.map(drop)
 }
 
 #[cfg(test)]

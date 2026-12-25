@@ -3,13 +3,11 @@
 //! This module intentionally stays small; functionality is split into focused
 //! submodules (queries + shared row mapping + public domain types).
 
-mod app_environments;
 mod applications;
 mod auth;
 mod dashboard;
 mod deployments;
 mod env_vars;
-mod environments;
 pub mod invite_tokens;
 mod nodes;
 mod previews;
@@ -29,10 +27,10 @@ use sqlx::{ConnectOptions, Connection};
 
 use crate::{AppResult, Error};
 
-pub use env_vars::{parse_env_json, EnvVar};
+pub use env_vars::EnvVar;
 pub use types::{
-    Application, ApplicationEnvironment, DashboardCounts, Deployment, Environment, Node,
-    PreviewEnvironment, Project, ProjectMember, ProxyApp, RecentDeployment, ScheduledJob, User,
+    Application, DashboardCounts, Deployment, Node, PreviewEnvironment, Project, ProjectMember,
+    ProxyApp, RecentDeployment, ScheduledJob, User,
 };
 
 /// Primary entry point for DB access. All query methods are implemented across
