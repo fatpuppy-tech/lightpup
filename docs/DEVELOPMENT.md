@@ -8,6 +8,14 @@ Docs index: `README.md`. Local run instructions: `GETTING_STARTED.md`.
 - **`frontend/`**: React + Vite + TypeScript dashboard
 - **`docs/`**: project docs and screenshots
 
+### Backend modules (`backend/src/`)
+
+- **`api/`**: HTTP handlers. They return `AppResult<Json<T>>`; `Error` in `lib.rs` decides the status code. Access checks are in `permissions.rs`, input checks in `validate.rs`.
+- **`deploy/`**: builds images and runs them locally or over SSH.
+- **`db/`**: all SQL, one file per table.
+- **`proxy/`**: middleware in front of everything; sends requests for an app's domain to its container.
+- **`cron.rs`**: scheduled deployments and cleanup of expired previews.
+
 ## Common commands
 
 ### Backend
@@ -43,6 +51,12 @@ If you change API contracts (routes, payloads, auth requirements), update **both
 
 Migrations live in `backend/migrations/`. If you add or change queries that require schema updates, include a migration in the same PR.
 
+Never change a migration that has been released: sqlx compares checksums and refuses to start.
+
+## Tests
+
+`cargo test` runs the real router on a temporary database, without Docker (`backend/tests/common`). Changes to `deploy/` or `docker/` also need a try with real containers.
+
 ## Formatting and linting
 
 - **Rust**: run `cargo fmt` and `cargo clippy` before opening a PR.
@@ -58,7 +72,7 @@ Migrations live in `backend/migrations/`. If you add or change queries that requ
 
 For users with **manage servers** permission, each server's detail page includes a **Maintenance** tab where you can:
 
-- **List upgradeable**: Run `apt list --upgradable` to see which packages have updates available.
+- **List upgradeable**: Run `apt list --upgradable` to see which packages have updates available. No sudo needed.
 - **Package management (apt)**: Run `apt update` and `apt upgrade` on that server (Ubuntu/Debian). Requires sudo access on the target.
 - **Docker cleanup**: Run `docker system prune -f` to remove unused containers, networks, and images.
 
@@ -66,7 +80,7 @@ Commands run locally for localhost servers or via SSH for remote servers. A **Co
 
 ### Sudo password
 
-Apt commands (`List upgradeable`, `apt update`, `apt upgrade`) require sudo. When you click any of these, a modal prompts for your sudo password so the command can run non-interactively. The password is sent only with that single request and is never logged or stored. Leave the field empty if you have passwordless sudo configured on the target.
+`apt update` and `apt upgrade` require sudo. When you click one of these, a modal prompts for your sudo password so the command can run non-interactively. The password is sent only with that single request and is never logged or stored. Leave the field empty if you have passwordless sudo configured on the target.
 
 ## Cursor rules (repo-local)
 

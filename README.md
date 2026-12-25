@@ -8,11 +8,14 @@ A lightweight, self-hosted PaaS platform built with Rust and React.
 
 ## Features
 
-- **Application Deployments** - Deploy and manage your applications with ease
-- **Preview Environments** - Automatic preview deployments for pull requests
-- **Docker Integration** - Build and run containers using Docker
-- **Reverse Proxy** - Built-in proxy for routing traffic to your services
-- **Dashboard** - Modern web UI for managing all your projects
+- **Deploy anything that runs in Docker** - images, Git repositories, a pasted Dockerfile or a Compose file
+- **Safe deployments** - traffic moves only once the new version is up; earlier versions are one click away
+- **App library** - start common apps such as Ghost or WordPress with their database and volumes set up
+- **Deploy on push** - signed GitHub webhooks, plus cron schedules
+- **Remote servers** - deploy over SSH and open a shell in the browser
+- **Preview deployments** - run a branch under its own address (API only for now)
+- **Reverse proxy** - route domains to applications, including WebSockets
+- **Teams** - roles, project members, fine-grained permissions and two-factor login
 
 ## Tech Stack
 
@@ -20,6 +23,15 @@ A lightweight, self-hosted PaaS platform built with Rust and React.
 - **Frontend**: React + Vite + TypeScript
 
 ## Quick Start
+
+Build the dashboard once, then run the backend, which serves both on port 3000:
+
+```bash
+(cd frontend && pnpm install && pnpm build)
+(cd backend && cargo run --release)
+```
+
+Open `http://localhost:3000` and create the first account. For development, run them separately:
 
 ### Backend
 
@@ -51,6 +63,8 @@ pnpm build
 ## Docs
 
 - **Getting started**: `docs/GETTING_STARTED.md`
+- **Deployments**: `docs/DEPLOYMENTS.md`
+- **Configuration and security**: `docs/CONFIGURATION.md`
 - **Development notes**: `docs/DEVELOPMENT.md`
 
 ## License

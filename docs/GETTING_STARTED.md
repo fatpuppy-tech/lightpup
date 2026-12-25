@@ -13,10 +13,11 @@ LightPup is a Rust (Axum) backend + React (Vite) frontend.
 
 ## Prerequisites
 
-- **Rust**: stable toolchain (repo declares `rust-version = "1.75"` in `backend/Cargo.toml`)
+- **Rust**: stable toolchain (repo declares `rust-version = "1.80"` in `backend/Cargo.toml`)
 - **Node.js**: LTS
 - **pnpm**
-- **Docker** (optional but recommended): used by some deploy/proxy workflows
+- **Docker** (optional but recommended): needed to deploy anything on this machine
+- **git**, and [Railpack](https://railpack.com) for building repositories without a Dockerfile
 
 ## Run the backend
 
@@ -39,21 +40,20 @@ pnpm install
 pnpm dev
 ```
 
-Expected: the frontend runs on `http://localhost:5173` and proxies `/api` to `http://localhost:3000` in development.
+Expected: the frontend runs on `http://localhost:5173/ui/` and proxies `/api` and `/auth` to `http://localhost:3000` in development.
 
 ## First run
 
-- Visit `http://localhost:5173`
+- Visit `http://localhost:5173/ui/`
 - If this is a fresh database, the UI will guide you through creating the first user.
 
 ## Environment variables
 
-These are commonly used in development; see the backend/frontend code for the authoritative list.
+See `CONFIGURATION.md`. To try things without touching your normal data, use another directory:
 
-- **`LIGHTPUP_APP_URL`**: public URL used when generating invite links (defaults to `http://localhost:5173`)
-- **`GITHUB_TOKEN`**: optional token used by some GitHub/deploy flows
-- **`GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_SECRET` / `GITHUB_OAUTH_BASE_URL`**: optional GitHub OAuth config
-- **`GITHUB_WEBHOOK_SECRET`**: optional secret for validating GitHub webhooks
+```bash
+LIGHTPUP_DATA_DIR=/tmp/lightpup-dev LIGHTPUP_PORT=3000 cargo run
+```
 
 ## Troubleshooting
 
@@ -63,7 +63,7 @@ These are commonly used in development; see the backend/frontend code for the au
   - Check that the frontend dev proxy is enabled (see `frontend/vite.config.ts`)
 
 - **Port already in use**
-  - Stop the process using the port or change the port in the relevant service configuration.
+  - Stop the process using the port or set `LIGHTPUP_PORT` (and the proxy target in `frontend/vite.config.ts`).
 
 ## Next
 

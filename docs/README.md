@@ -5,6 +5,8 @@ These docs are the canonical place for â€œhow do I run/build/modify this repo?â€
 ## Contents
 
 - **Getting started**: `GETTING_STARTED.md` (run locally)
+- **Deployments**: `DEPLOYMENTS.md` (sources, ports, volumes, databases, health checks)
+- **Configuration**: `CONFIGURATION.md` (environment variables, HTTPS, permissions, security)
 - **Development**: `DEVELOPMENT.md` (repo layout, commands, conventions)
 
 ## Quick links
