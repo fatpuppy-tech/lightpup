@@ -21,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
     }
     backup::recover(&state).await?;
     tokio::spawn(cron::run(state.clone()));
+    tokio::spawn(backup::keep_own_database(state.clone()));
 
     let https = axum_server::Handle::new();
     if let Some(address) = state.config.https_listen {

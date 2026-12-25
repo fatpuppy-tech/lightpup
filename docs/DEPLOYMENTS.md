@@ -67,9 +67,25 @@ The **Backups** tab of an application backs up its database and all its volumes,
 - **Restore** stops the application, replaces its data and starts it again. The current data is backed up first, and put back if the restore fails. Settings, variables and the deployed version do not change.
 - Deleting an application deletes its backups. Download those you need first.
 
-The files are in `LIGHTPUP_BACKUP_DIR/<application id>/<backup id>`: `database.sql.gz` is a plain SQL dump and `<volume>.tar.gz` the content of a volume, so you can also use them without LightPup. They are not encrypted, and by default they are on the same disk as the data. Copy the directory to another machine to be safe against losing the server.
+The files are in `LIGHTPUP_BACKUP_DIR/<application id>/<backup id>`: `database.sql.gz` is a plain SQL dump and `<volume>.tar.gz` the content of a volume, so you can also use them without LightPup. They are not encrypted, and without a backup storage they are only on this server.
 
-LightPup copies its own database every day to `LIGHTPUP_BACKUP_DIR/lightpup` and keeps 7 copies. It contains all settings, passwords and keys. To restore one, stop LightPup, delete `lightpup.db-wal` and `lightpup.db-shm` in the data directory and replace `lightpup.db` with the copy.
+LightPup copies its own database every day to `LIGHTPUP_BACKUP_DIR/lightpup` and keeps 7 copies. It contains all settings, passwords and keys. To restore one on the same server, stop LightPup, delete `lightpup.db-wal` and `lightpup.db-shm` in the data directory and replace `lightpup.db` with the copy.
+
+### Backup storage
+
+In **Settings > Backup storage**, an admin can set up a bucket of an S3-compatible service (AWS, Cloudflare R2, Backblaze B2, MinIO and others). New backups and the daily copy of LightPup's database are then uploaded as well. The bucket has to exist, and the key needs to read, write, list and delete files in it. Nothing is encrypted by LightPup, so keep the bucket private.
+
+- If an upload fails, the backup on the server is still good. Its entry shows the error and an **Upload again** button.
+- Deleting a backup or an application deletes the copies too, including automatic backups beyond the number to keep.
+- If the files are missing on the server, **Restore** downloads them.
+
+After losing the server:
+
+1. Install LightPup on a new one, and start and stop it once to create the data directory.
+2. Download the newest `lightpup/lightpup-<date>.db` from the bucket. Save it as `lightpup.db` in the data directory, and delete `lightpup.db-wal` and `lightpup.db-shm` there.
+3. Start LightPup. Deploy each application, then restore its newest backup in the **Backups** tab.
+
+Backups made after that copy of the database are in the bucket but not listed. You can restore them by hand.
 
 ## Environment variables
 

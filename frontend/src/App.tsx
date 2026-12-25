@@ -15,6 +15,7 @@ import { DeploymentDetailPage } from './pages/DeploymentDetailPage'
 import { SettingsLayout } from './pages/settings/SettingsLayout'
 import { SettingsGeneralTab } from './pages/settings/SettingsGeneralTab'
 import { SettingsIntegrationsTab } from './pages/settings/SettingsIntegrationsTab'
+import { SettingsBackupStorageTab } from './pages/settings/SettingsBackupStorageTab'
 import { SettingsSSLTab } from './pages/settings/SettingsSSLTab'
 import { SettingsProfileTab } from './pages/settings/SettingsProfileTab'
 import { SettingsUsersTab } from './pages/settings/SettingsUsersTab'
@@ -72,6 +73,7 @@ function App() {
           <Route index element={<Navigate to="general" replace />} />
           <Route path="general" element={<SettingsGeneralTab />} />
           <Route path="integrations" element={<SettingsIntegrationsTab />} />
+          <Route path="backup-storage" element={<SettingsBackupStorageTab />} />
           <Route path="ssl" element={<SettingsSSLTab />} />
           <Route path="profile" element={<SettingsProfileTab />} />
           <Route path="users" element={<SettingsUsersTab />} />

@@ -40,7 +40,8 @@ impl Database {
 
     pub async fn get_unfinished_backups(&self) -> AppResult<Vec<Backup>> {
         Ok(sqlx::query_as(
-            "SELECT * FROM backups WHERE status = 'running' OR restore_status = 'running'",
+            "SELECT * FROM backups WHERE status = 'running' OR restore_status = 'running' \
+                 OR remote_status = 'uploading'",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -54,7 +55,7 @@ impl Database {
                  (PARTITION BY kind, status ORDER BY created_at DESC) AS position \
                  FROM backups WHERE application_id = ?1) \
              WHERE position > ?2 AND kind <> 'manual' AND status <> 'running' \
-                 AND restore_status IS NOT 'running'",
+                 AND restore_status IS NOT 'running' AND remote_status IS NOT 'uploading'",
         )
         .bind(app_id)
         .bind(keep)
@@ -62,16 +63,25 @@ impl Database {
         .await?)
     }
 
-    pub async fn finish_backup(&self, id: &str, error: Option<&str>, size: u64) -> AppResult<()> {
+    pub async fn finish_backup(
+        &self,
+        id: &str,
+        error: Option<&str>,
+        size: u64,
+        then_upload: bool,
+    ) -> AppResult<()> {
+        let remote_status = (then_upload && error.is_none()).then_some("uploading");
         let status = if error.is_some() { "failed" } else { "success" };
         sqlx::query(
-            "UPDATE backups SET status = ?2, error = ?3, size = ?4, finished_at = ?5 WHERE id = ?1",
+            "UPDATE backups SET status = ?2, error = ?3, size = ?4, finished_at = ?5, \
+             remote_status = ?6 WHERE id = ?1",
         )
         .bind(id)
         .bind(status)
         .bind(error)
         .bind(size as i64)
         .bind(Utc::now().to_rfc3339())
+        .bind(remote_status)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -102,6 +112,31 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Returns false if an upload of this backup is running already.
+    pub async fn begin_upload(&self, id: &str) -> AppResult<bool> {
+        let result = sqlx::query(
+            "UPDATE backups SET remote_status = 'uploading', remote_error = NULL \
+             WHERE id = ?1 AND remote_status IS NOT 'uploading'",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Returns false if the backup does not exist anymore.
+    pub async fn finish_upload(&self, id: &str, error: Option<&str>) -> AppResult<bool> {
+        let status = if error.is_some() { "failed" } else { "stored" };
+        let result =
+            sqlx::query("UPDATE backups SET remote_status = ?2, remote_error = ?3 WHERE id = ?1")
+                .bind(id)
+                .bind(status)
+                .bind(error)
+                .execute(&self.pool)
+                .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     pub async fn delete_backup(&self, id: &str) -> AppResult<()> {

@@ -14,7 +14,10 @@ const baseTabs = [
 
 export function SettingsLayout() {
   const { user } = useAuth()
-  const tabs = [...baseTabs, ...(isAdmin(user) ? [{ to: '/settings/users', label: 'Users' }] as const : [])]
+  const tabs = [...baseTabs, ...(isAdmin(user) ? [
+    { to: '/settings/backup-storage', label: 'Backup storage' },
+    { to: '/settings/users', label: 'Users' },
+  ] as const : [])]
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
       <PageHeader

@@ -4,6 +4,7 @@
 //! one `<volume>.tar.gz` per volume, which can also be restored by hand.
 
 mod files;
+pub mod storage;
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use crate::db::{Application, Backup};
 use crate::deploy::{self, database};
 use crate::docker::ContainerState;
 use crate::{cron, AppResult, AppState, Error};
+use storage::{Storage, StorageConfig};
 
 const DATABASE_FILE: &str = "database.sql.gz";
 const VOLUME_SUFFIX: &str = ".tar.gz";
@@ -52,7 +54,12 @@ fn create_private_dir(dir: &Path) -> AppResult<()> {
     Ok(builder.recursive(true).mode(0o700).create(dir)?)
 }
 
-/// Files of a finished backup.
+/// Folder of a backup in the remote storage.
+fn remote_dir(backup: &Backup) -> String {
+    format!("{}/{}/", backup.application_id, backup.id)
+}
+
+/// Files of a finished backup on this server.
 pub fn files(state: &AppState, backup: &Backup) -> Vec<BackupFile> {
     let entries = std::fs::read_dir(backup_dir(state, backup));
     let mut files: Vec<BackupFile> = entries
@@ -114,10 +121,106 @@ pub async fn start(state: &AppState, app: &Application, kind: &str) -> AppResult
     tokio::spawn(async move {
         // Deployments replace the containers this works with.
         let lock = state.deploy_locks.get(&task.application_id);
-        let _guard = lock.lock().await;
-        let _ = make(&state, &task).await;
+        let guard = lock.lock().await;
+        let has_storage = StorageConfig::load(&state.db)
+            .await
+            .is_ok_and(|c| c.is_some());
+        let made = make(&state, &task, has_storage).await;
+        drop(guard);
+        if made.is_ok() && has_storage {
+            upload(&state, &task).await;
+        }
     });
     Ok(backup)
+}
+
+/// Copy a finished backup to the remote storage and record the result. The caller has marked it as
+/// uploading.
+async fn upload(state: &AppState, backup: &Backup) {
+    let result = async {
+        let storage = Storage::open(&state.db).await?;
+        let storage = storage.ok_or_else(|| Error::Failed("The storage was turned off".into()))?;
+        upload_files(state, backup, &storage).await?;
+        AppResult::Ok(storage)
+    }
+    .await;
+    let error = result.as_ref().err().map(|e| e.to_string());
+    if let Some(error) = &error {
+        tracing::warn!("Uploading backup {}: {error}", backup.id);
+    }
+    match state.db.finish_upload(&backup.id, error.as_deref()).await {
+        Ok(true) => {}
+        Ok(false) => {
+            // The application was deleted meanwhile.
+            if let Ok(storage) = result {
+                if let Err(e) = storage.delete_all(&remote_dir(backup)).await {
+                    tracing::warn!("Removing the upload of backup {}: {e}", backup.id);
+                }
+            }
+        }
+        Err(e) => tracing::warn!("Uploading backup {}: {e}", backup.id),
+    }
+}
+
+/// Mark a backup as uploading, then upload it in the background.
+async fn upload_in_background(state: &AppState, backup: &Backup) -> AppResult<()> {
+    if state.db.begin_upload(&backup.id).await? {
+        let (state, backup) = (state.clone(), backup.clone());
+        tokio::spawn(async move { upload(&state, &backup).await });
+    }
+    Ok(())
+}
+
+async fn upload_files(state: &AppState, backup: &Backup, storage: &Storage) -> AppResult<()> {
+    let files = files(state, backup);
+    if files.is_empty() {
+        return Err(Error::Failed("The files of this backup are gone".into()));
+    }
+    for file in files {
+        let source = backup_dir(state, backup).join(&file.name);
+        let target = format!("{}{}", remote_dir(backup), file.name);
+        storage.upload(&source, &target).await?;
+    }
+    Ok(())
+}
+
+/// Upload an existing backup in the background, e.g. after the storage could not be reached.
+pub async fn start_upload(state: &AppState, backup: &Backup) -> AppResult<()> {
+    if Storage::open(&state.db).await?.is_none() {
+        return Err(Error::InvalidInput(
+            "No storage is set up in Settings > Backup storage".into(),
+        ));
+    }
+    if backup.status != "success" || in_use(backup) {
+        return Err(Error::InvalidInput("This backup is in use".into()));
+    }
+    upload_in_background(state, backup).await
+}
+
+/// Get the files of a backup that only exists in the remote storage.
+async fn fetch(state: &AppState, backup: &Backup) -> AppResult<()> {
+    let gone = || Error::Failed("The files of this backup are gone".into());
+    let storage = Storage::open(&state.db).await?.ok_or_else(gone)?;
+    let folder = remote_dir(backup);
+    let paths = storage.list(&folder).await?;
+    let part = app_dir(state, &backup.application_id).join(format!("{}.part", backup.id));
+    remove_dir(&part)?;
+    create_private_dir(&part)?;
+    for path in &paths {
+        // Names come from outside, so make sure that they stay in the directory.
+        let name = path.strip_prefix(&folder).unwrap_or_default();
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+            continue;
+        }
+        storage.download(path, &part.join(name)).await?;
+    }
+    let target = backup_dir(state, backup);
+    remove_dir(&target)?;
+    std::fs::rename(&part, &target)?;
+    if files(state, backup).is_empty() {
+        return Err(gone());
+    }
+    Ok(())
 }
 
 async fn new_backup(state: &AppState, app: &Application, kind: &str) -> AppResult<Backup> {
@@ -126,8 +229,9 @@ async fn new_backup(state: &AppState, app: &Application, kind: &str) -> AppResul
     state.db.get_backup(&id).await
 }
 
-/// Make a recorded backup and save the result. The caller holds the deployment lock.
-async fn make(state: &AppState, backup: &Backup) -> AppResult<()> {
+/// Make a recorded backup and save the result. The caller holds the deployment lock. With
+/// `then_upload`, a successful backup is marked as uploading in the same step.
+async fn make(state: &AppState, backup: &Backup, then_upload: bool) -> AppResult<()> {
     let dir = backup_dir(state, backup);
     let result = async {
         let app = state.db.get_application(&backup.application_id).await?;
@@ -143,7 +247,7 @@ async fn make(state: &AppState, backup: &Backup) -> AppResult<()> {
     let size = files(state, backup).iter().map(|f| f.size).sum();
     state
         .db
-        .finish_backup(&backup.id, error.as_deref(), size)
+        .finish_backup(&backup.id, error.as_deref(), size, then_upload)
         .await?;
     if let Err(e) = prune(state, &backup.application_id).await {
         tracing::warn!("Removing old backups: {e}");
@@ -218,8 +322,9 @@ pub async fn start_restore(state: &AppState, app: &Application, backup: &Backup)
     let (state, app_id, backup) = (state.clone(), app.id.clone(), backup.clone());
     tokio::spawn(async move {
         let lock = state.deploy_locks.get(&app_id);
-        let _guard = lock.lock().await;
+        let guard = lock.lock().await;
         let result = restore(&state, &app_id, &backup).await;
+        drop(guard);
         let error = result.err().map(|e| e.to_string());
         if let Some(error) = &error {
             tracing::warn!("Restoring application {app_id}: {error}");
@@ -235,20 +340,20 @@ async fn restore(state: &AppState, app_id: &str, backup: &Backup) -> AppResult<(
     let app = state.db.get_application(app_id).await?;
     let docker = state.docker()?;
     let dir = backup_dir(state, backup);
+    if files(state, backup).is_empty() {
+        fetch(state, backup).await?;
+    }
     let paths: Vec<PathBuf> = files(state, backup)
         .iter()
         .map(|f| dir.join(&f.name))
         .collect();
-    if paths.is_empty() {
-        return Err(Error::Failed("The files of this backup are gone".into()));
-    }
     blocking(move || paths.iter().try_for_each(|p| files::verify(p))).await?;
 
     // Without data there is nothing to lose, e.g. after a volume was removed by hand.
     let safety = match contents(state, &app).await {
         Ok(_) => {
             let safety = new_backup(state, &app, kinds::BEFORE_RESTORE).await?;
-            make(state, &safety).await.map_err(|e| {
+            make(state, &safety, false).await.map_err(|e| {
                 Error::Failed(format!(
                     "Nothing was changed, because the current data could not be backed up: {e}"
                 ))
@@ -285,6 +390,11 @@ async fn restore(state: &AppState, app_id: &str, backup: &Backup) -> AppResult<(
     for id in &stopped {
         docker.start_container(id).await?;
     }
+    if let Some(safety) = safety {
+        if StorageConfig::load(&state.db).await?.is_some() {
+            upload_in_background(state, &safety).await?;
+        }
+    }
     result
 }
 
@@ -312,17 +422,33 @@ async fn read(state: &AppState, app: &Application, dir: &Path) -> AppResult<()> 
     .await
 }
 
+fn in_use(backup: &Backup) -> bool {
+    backup.status == "running"
+        || backup.restore_status.as_deref() == Some("running")
+        || backup.remote_status.as_deref() == Some("uploading")
+}
+
+/// Delete a backup here and in the remote storage.
 pub async fn delete(state: &AppState, backup: &Backup) -> AppResult<()> {
-    if backup.status == "running" || backup.restore_status.as_deref() == Some("running") {
+    if in_use(backup) {
         return Err(Error::InvalidInput("This backup is in use".into()));
+    }
+    if backup.remote_status.is_some() {
+        if let Some(storage) = Storage::open(&state.db).await? {
+            storage.delete_all(&remote_dir(backup)).await?;
+        }
     }
     remove_dir(&backup_dir(state, backup))?;
     state.db.delete_backup(&backup.id).await
 }
 
 /// Delete the files of all backups of a deleted application.
-pub fn delete_all(state: &AppState, app_id: &str) -> AppResult<()> {
-    remove_dir(&app_dir(state, app_id))
+pub async fn delete_all(state: &AppState, app_id: &str) -> AppResult<()> {
+    remove_dir(&app_dir(state, app_id))?;
+    match Storage::open(&state.db).await? {
+        Some(storage) => storage.delete_all(&format!("{app_id}/")).await,
+        None => Ok(()),
+    }
 }
 
 fn remove_dir(dir: &Path) -> AppResult<()> {
@@ -340,6 +466,8 @@ async fn prune(state: &AppState, app_id: &str) -> AppResult<()> {
         .get_surplus_backups(app_id, app.backup_keep)
         .await?
     {
+        // Free the disk even if the storage cannot be reached. The next backup tries again.
+        remove_dir(&backup_dir(state, &backup))?;
         delete(state, &backup).await?;
     }
     Ok(())
@@ -373,7 +501,15 @@ pub async fn own_database(state: &AppState, now: DateTime<Utc>) -> AppResult<()>
     }
     state.db.copy_to(&part).await?;
     std::fs::rename(&part, &target)?;
-    let mut copies: Vec<PathBuf> = std::fs::read_dir(&dir)?
+    for old in own_copies(&dir)?.iter().rev().skip(KEEP_OWN) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+/// Local copies of LightPup's database, oldest first.
+fn own_copies(dir: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(dir)?
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
@@ -382,8 +518,43 @@ pub async fn own_database(state: &AppState, now: DateTime<Utc>) -> AppResult<()>
         })
         .collect();
     copies.sort();
-    for old in copies.iter().rev().skip(KEEP_OWN) {
-        std::fs::remove_file(old)?;
+    Ok(copies)
+}
+
+/// Keeps copies of LightPup's own database, here and in the remote storage.
+pub async fn keep_own_database(state: AppState) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+    loop {
+        interval.tick().await;
+        let result = async {
+            own_database(&state, Utc::now()).await?;
+            upload_own_database(&state).await
+        };
+        if let Err(e) = result.await {
+            tracing::warn!("Copying LightPup's database: {e}");
+        }
+    }
+}
+
+/// Upload the newest local copy, unless it is there already.
+pub async fn upload_own_database(state: &AppState) -> AppResult<()> {
+    let Some(storage) = Storage::open(&state.db).await? else {
+        return Ok(());
+    };
+    let Some(newest) = own_copies(&state.config.backup_dir.join("lightpup"))?.pop() else {
+        return Ok(());
+    };
+    let name = newest.file_name().unwrap_or_default().to_string_lossy();
+    let path = format!("lightpup/{name}");
+    let mut stored = storage.list("lightpup/lightpup-").await?;
+    if stored.contains(&path) {
+        return Ok(());
+    }
+    storage.upload(&newest, &path).await?;
+    stored.push(path);
+    stored.sort();
+    for old in stored.iter().rev().skip(KEEP_OWN) {
+        storage.delete(old).await?;
     }
     Ok(())
 }
@@ -403,13 +574,17 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
         if backup.status == "running" {
             remove_dir(&backup_dir(state, &backup))?;
             let error = Some("LightPup was restarted during this backup");
-            state.db.finish_backup(&backup.id, error, 0).await?;
+            state.db.finish_backup(&backup.id, error, 0, false).await?;
             if let Ok(docker) = state.docker() {
                 for id in docker.containers_of_app(&prefixes, true).await? {
                     // Fails for containers that are not paused.
                     let _ = docker.unpause_container(&id).await;
                 }
             }
+        }
+        if backup.remote_status.as_deref() == Some("uploading") {
+            let error = Some("LightPup was restarted during this upload");
+            state.db.finish_upload(&backup.id, error).await?;
         }
         if backup.restore_status.as_deref() == Some("running") {
             let error = "LightPup was restarted during this restore. The data may be incomplete \

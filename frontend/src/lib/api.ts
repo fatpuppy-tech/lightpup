@@ -94,6 +94,10 @@ export type Backup = {
   restore_status: 'running' | 'success' | 'failed' | null
   restore_error: string | null
   restored_at: string | null
+  /** Of the copy in the backup storage */
+  remote_status: 'uploading' | 'stored' | 'failed' | null
+  remote_error: string | null
+  /** On this server */
   files: { name: string; size: number }[]
 }
 
@@ -102,7 +106,18 @@ export type BackupOverview = {
   keep: number
   /** Why backups are not possible now */
   problem: string | null
+  /** Whether backups are also copied to the backup storage */
+  storage: boolean
   backups: Backup[]
+}
+
+export type BackupStorage = {
+  configured: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  access_key: string
 }
 
 export type DashboardDeployment = {

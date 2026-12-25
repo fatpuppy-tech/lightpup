@@ -31,6 +31,7 @@ cron = "0.12"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tempfile = "3"
 flate2 = "1"
+rusty-s3 = "0.7"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
 axum-extra = { version = "0.9", features = ["typed-header", "cookie"] }

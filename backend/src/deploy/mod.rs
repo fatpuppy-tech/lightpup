@@ -239,7 +239,7 @@ pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvi
         Ok(None) => {}
         Err(e) => warn("containers", Err(e)),
     }
-    warn("backups", backup::delete_all(state, &app.id));
+    warn("backups", backup::delete_all(state, &app.id).await);
     if let Ok(docker) = state.docker() {
         if app.is_compose() {
             warn("Compose project", local::compose_down(app).await);

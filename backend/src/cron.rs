@@ -76,9 +76,6 @@ pub async fn run(state: AppState) {
         if let Err(e) = backup::run_due(&state, since, now).await {
             tracing::warn!("Backups: {e}");
         }
-        if let Err(e) = backup::own_database(&state, now).await {
-            tracing::warn!("Copying LightPup's database: {e}");
-        }
         since = now;
     }
 }

@@ -15,7 +15,8 @@ const KINDS: Record<string, string> = {
   before_restore: 'Before a restore',
 }
 
-const inProgress = (b: Backup) => b.status === 'running' || b.restore_status === 'running'
+const inProgress = (b: Backup) =>
+  b.status === 'running' || b.restore_status === 'running' || b.remote_status === 'uploading'
 
 /** Backups of the application's database and volumes. */
 export function Backups({ appId, appName }: { appId: string; appName: string }) {
@@ -74,6 +75,9 @@ export function Backups({ appId, appName }: { appId: string; appName: string }) 
       schedule.trim() ? 'Automatic backups are on.' : 'Automatic backups are off.'
     )
   }
+
+  const upload = (backup: Backup) =>
+    run(() => api(`${base}/${backup.id}/upload`, { method: 'POST' }), 'Upload started.')
 
   if (!data) return <p className="text-sm text-zinc-500">Loading backups…</p>
 
@@ -159,8 +163,11 @@ export function Backups({ appId, appName }: { appId: string; appName: string }) 
           <div>
             <h2 className="mb-1 text-sm font-semibold text-zinc-100">Backups</h2>
             <p className="text-xs text-zinc-500">
-              Contain the database and all volumes. They are stored on this server, so download
-              important ones. Containers are paused while their volumes are copied.
+              Contain the database and all volumes.{' '}
+              {data.storage
+                ? 'They are stored on this server and in the backup storage.'
+                : 'They are only stored on this server. An admin can set up a backup storage in the settings.'}{' '}
+              Containers are paused while their volumes are copied.
             </p>
           </div>
           <Button
@@ -194,6 +201,16 @@ export function Backups({ appId, appName }: { appId: string; appName: string }) 
                   )}
                 </div>
                 <div className="flex gap-2">
+                  {data.storage && backup.status === 'success' && !backup.remote_status && (
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => upload(backup)}>
+                      Upload
+                    </Button>
+                  )}
+                  {data.storage && backup.remote_status === 'failed' && (
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => upload(backup)}>
+                      Upload again
+                    </Button>
+                  )}
                   {backup.status === 'success' && (
                     <Button
                       variant="outline"
@@ -217,6 +234,21 @@ export function Backups({ appId, appName }: { appId: string; appName: string }) 
               {backup.error && (
                 <p className="mt-1 whitespace-pre-wrap break-words text-rose-400">
                   Failed: {backup.error}
+                </p>
+              )}
+              {backup.remote_status === 'uploading' && (
+                <p className="mt-1 text-amber-400">Uploading to the backup storage…</p>
+              )}
+              {backup.remote_status === 'stored' && (
+                <p className="mt-1">
+                  {backup.files.length > 0
+                    ? 'Also in the backup storage'
+                    : 'Only in the backup storage. Restoring downloads it first.'}
+                </p>
+              )}
+              {backup.remote_error && (
+                <p className="mt-1 whitespace-pre-wrap break-words text-rose-400">
+                  Upload failed: {backup.remote_error}
                 </p>
               )}
               {backup.restore_status === 'running' && (

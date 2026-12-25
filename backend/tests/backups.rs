@@ -12,7 +12,11 @@ async fn finished(app: &TestApp, app_id: &str, id: &str, kind: &str) {
     let dir = app.state.config.backup_dir.join(app_id).join(id);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("database.sql.gz"), "dump").unwrap();
-    app.state.db.finish_backup(id, None, 4).await.unwrap();
+    app.state
+        .db
+        .finish_backup(id, None, 4, false)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -112,7 +116,9 @@ async fn failures_and_manual_backups_do_not_count_against_the_limit() {
         finished(&app, id, &format!("m{n}"), "manual").await;
         let failed = format!("f{n}");
         db.create_backup(&failed, id, "scheduled").await.unwrap();
-        db.finish_backup(&failed, Some("boom"), 0).await.unwrap();
+        db.finish_backup(&failed, Some("boom"), 0, true)
+            .await
+            .unwrap();
     }
     let surplus = db.get_surplus_backups(id, 2).await.unwrap();
     let mut surplus: Vec<_> = surplus.iter().map(|b| b.id.as_str()).collect();
@@ -138,4 +144,33 @@ async fn the_own_database_is_copied_once_a_day() {
         .await
         .unwrap();
     assert_eq!(copy.count_users().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn storage_settings_are_for_admins_and_hide_the_secret() {
+    let app = TestApp::new().await;
+    let admin = app.admin().await;
+    let member = app.user(&admin, "mia", "member").await;
+    let path = "/api/settings/backup-storage";
+    assert_eq!(app.get(&member, path).await.0, StatusCode::FORBIDDEN);
+    // Nothing listens there, so it is not saved.
+    let body = json!({ "endpoint": "http://127.0.0.1:1", "bucket": "b", "access_key": "a", "secret_key": "s3cret" });
+    let (status, reply) = app.call(&admin, Method::PUT, path, body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!reply.to_string().contains("Signature"), "{reply}");
+    let config = lightpup::backup::storage::StorageConfig {
+        endpoint: "https://s3.example.com".into(),
+        region: "eu".into(),
+        bucket: "b".into(),
+        prefix: String::new(),
+        access_key: "a".into(),
+        secret_key: "s3cret".into(),
+    };
+    config.save(&app.state.db).await.unwrap();
+    let (_, reply) = app.get(&admin, path).await;
+    assert_eq!(
+        (&reply["configured"], &reply["region"]),
+        (&json!(true), &json!("eu"))
+    );
+    assert!(!reply.to_string().contains("s3cret"));
 }

@@ -126,6 +126,9 @@ pub struct Backup {
     pub restore_status: Option<String>,
     pub restore_error: Option<String>,
     pub restored_at: Option<String>,
+    /// Of the copy in S3-compatible storage: "uploading", "stored" or "failed"
+    pub remote_status: Option<String>,
+    pub remote_error: Option<String>,
 }
 
 /// An application as listed on the proxy overview.
