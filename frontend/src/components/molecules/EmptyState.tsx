@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { Card } from '../atoms/Card'
 
 const iconClass = 'mx-auto h-12 w-12 text-zinc-600'
@@ -112,7 +112,7 @@ export type EmptyStateProps = {
   /** Optional primary action (button or link) */
   action?: ReactNode
   /** Icon variant for context (project, server, app, deployment) or custom node */
-  icon?: EmptyStateVariant | ReactNode
+  icon?: EmptyStateVariant | ReactElement
   /** Optional extra class on the wrapper */
   className?: string
 }

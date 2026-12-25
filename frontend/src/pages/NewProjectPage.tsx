@@ -43,7 +43,7 @@ export function NewProjectPage() {
         <Card className="p-4 space-y-4">
           <h2 className="text-sm font-semibold text-zinc-100">Create project</h2>
           <p className="text-xs text-zinc-500">
-            A project groups environments (e.g. production, staging) and applications. Give it a short, memorable name and an optional description.
+            A project groups applications that belong together. They share variables and can reach each other by name. Give it a short, memorable name and an optional description.
           </p>
           <div className="grid gap-3 md:grid-cols-2 text-xs">
             <div className="space-y-1">

@@ -125,7 +125,7 @@ export function ProjectPage() {
               </div>
               {apps.length === 0 ? (
                 <EmptyState
-                  icon="application"
+                  icon="app"
                   title="No applications yet"
                   description="Add an application to deploy."
                   action={

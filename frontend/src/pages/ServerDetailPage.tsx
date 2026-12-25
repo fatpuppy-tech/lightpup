@@ -53,9 +53,9 @@ export function ServerDetailPage() {
   const showTerminal = canUseTerminal(user)
   const [runningCommand, setRunningCommand] = useState<string | null>(null)
   const [lastCommandOutput, setLastCommandOutput] = useState<string | null>(null)
-  const [pendingAptAction, setPendingAptAction] = useState<
-    'apt_update' | 'apt_upgrade' | 'apt_list_upgradable' | null
-  >(null)
+  const [pendingAptAction, setPendingAptAction] = useState<'apt_update' | 'apt_upgrade' | null>(
+    null
+  )
 
   const initialTab = (searchParams.get('tab') as TabKey | null) ?? 'general'
   const [tab, setTab] = useState<TabKey>(initialTab)
@@ -155,7 +155,7 @@ export function ServerDetailPage() {
     action: 'apt_update' | 'apt_upgrade' | 'apt_list_upgradable' | 'docker_prune'
   ) {
     if (!serverId) return
-    if (action !== 'docker_prune') {
+    if (action === 'apt_update' || action === 'apt_upgrade') {
       setPendingAptAction(action)
       return
     }
@@ -212,11 +212,9 @@ export function ServerDetailPage() {
         title="Sudo password"
         message="apt commands require sudo. Enter your password to run non-interactively. Leave empty if you have passwordless sudo. The password is sent only with this request and is never stored."
         runLabel={
-          pendingAptAction === 'apt_list_upgradable'
-            ? 'List upgradeable'
-            : pendingAptAction === 'apt_update'
-              ? 'apt update'
-              : 'apt upgrade'
+          pendingAptAction === 'apt_update'
+            ? 'apt update'
+            : 'apt upgrade'
         }
         onRun={(password) =>
           pendingAptAction && doRunMaintenanceAction(pendingAptAction, password || undefined)

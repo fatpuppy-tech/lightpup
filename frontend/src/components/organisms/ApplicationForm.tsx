@@ -85,9 +85,8 @@ export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationForm
       // Follow the preset until the user picks a name.
       name: !prev.name || prev.name === previousName ? next.name.toLowerCase() : prev.name,
       volumes: defaults?.volumes?.join('\n') ?? '',
-      // Existing apps keep their variables, which are edited separately.
-      env: initial ? '' : formatEnvText(presetEnv(next.id)),
-      database: initial ? '' : (defaults?.database ?? ''),
+      env: formatEnvText(presetEnv(next.id)),
+      database: defaults?.database ?? '',
     }))
   }
 
@@ -157,8 +156,8 @@ export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationForm
 
       {source === 'image' && (
         <div className="space-y-4">
-          <AppPresetSelector selectedPreset={preset} onSelect={applyPreset} />
-          <FormField label="Image" hint="Filled in by the library; any other image works too.">
+          {!initial && <AppPresetSelector selectedPreset={preset} onSelect={applyPreset} />}
+          <FormField label="Image" hint={initial ? undefined : 'Filled in by the library; any other image works too.'}>
             <Input
               value={form.image}
               onChange={(e) => set('image', e.target.value)}

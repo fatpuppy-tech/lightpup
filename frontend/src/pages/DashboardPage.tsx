@@ -166,7 +166,7 @@ export function DashboardPage() {
                   <EmptyState
                     icon="project"
                     title="No projects yet"
-                    description="Create a project to add environments and deploy applications."
+                    description="Create a project to deploy applications."
                     action={
                       <Button size="sm" onClick={() => navigate('/projects/new')}>
                         New project
@@ -298,7 +298,7 @@ export function DashboardPage() {
                   <EmptyState
                     icon="app"
                     title="No applications yet"
-                    description="Add a project, environment, and application to deploy."
+                    description="Add an application to a project to deploy it."
                     action={
                       <Button size="sm" variant="outline" onClick={() => navigate('/projects')}>
                         View projects

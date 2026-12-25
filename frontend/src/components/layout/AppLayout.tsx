@@ -31,7 +31,7 @@ export function AppLayout() {
         <AppHeader onMenuClick={toggleMenu} isMenuOpen={menuOpen} />
         <Sidebar />
         <MobileMenu isOpen={menuOpen} onClose={closeMenu} />
-        <main className="min-h-0 min-w-0 flex-1 overflow-auto">
+        <main className="min-h-0 min-w-0 flex-1 overflow-auto pb-14">
           <Outlet />
         </main>
       </div>
