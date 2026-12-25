@@ -36,7 +36,8 @@ Data outside volumes is lost with every deployment. Add one `name:/path/in/conta
 
 - Apps with volumes are stopped before the new container starts, because two processes writing the same files would damage them. Expect a few seconds of downtime.
 - Only named volumes are allowed, not host paths.
-- Deleting an application keeps its volumes. List them with `docker volume ls --filter name=lightpup-`.
+- **Deleting an application deletes its volumes and database for good**, including the volumes of a Compose file. The UI asks you to type the name first. Deleting a project through the API does this for all its applications, without asking.
+- If a remote server cannot be reached at that moment, the container and volumes stay there, and the LightPup log says so.
 
 ## Databases
 
@@ -50,7 +51,7 @@ Changing `DB_PASSWORD` later does not change it in the database. LightPup does n
 
 ## Environment variables
 
-Later sources win: project, application, then the application's default environment (API only). Changes apply from the next deployment.
+An application's variables win over its project's. Changes apply from the next deployment.
 
 ## Deploy on push
 

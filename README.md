@@ -15,6 +15,7 @@ A lightweight, self-hosted PaaS platform built with Rust and React.
 - **Remote servers** - deploy over SSH and open a shell in the browser
 - **Preview deployments** - run a branch under its own address (API only for now)
 - **Reverse proxy** - route domains to applications, including WebSockets
+- **Automatic HTTPS** - free certificates from Let's Encrypt, requested and renewed for you
 - **Teams** - roles, project members, fine-grained permissions and two-factor login
 
 ## Tech Stack

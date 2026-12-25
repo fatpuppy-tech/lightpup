@@ -14,6 +14,7 @@ Docs index: `README.md`. Local run instructions: `GETTING_STARTED.md`.
 - **`deploy/`**: builds images and runs them locally or over SSH.
 - **`db/`**: all SQL, one file per table.
 - **`proxy/`**: middleware in front of everything; sends requests for an app's domain to its container.
+- **`tls/`**: the HTTPS listener, certificates and their renewal (`acme.rs`).
 - **`cron.rs`**: scheduled deployments and cleanup of expired previews.
 
 ## Common commands
@@ -55,7 +56,7 @@ Never change a migration that has been released: sqlx compares checksums and ref
 
 ## Tests
 
-`cargo test` runs the real router on a temporary database, without Docker (`backend/tests/common`). Changes to `deploy/` or `docker/` also need a try with real containers.
+`cargo test` runs the real router on a temporary database, without Docker (`backend/tests/common`). Changes to `deploy/` or `docker/` also need a try with real containers. For `tls/acme.rs`, use [Pebble](https://github.com/letsencrypt/pebble), never the real Let's Encrypt: set `LIGHTPUP_ACME_DIRECTORY` and `LIGHTPUP_ACME_ROOT` (`test/certs/pebble.minica.pem`), and `httpPort` in its configuration to `LIGHTPUP_PORT`.
 
 ## Formatting and linting
 

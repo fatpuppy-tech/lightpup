@@ -6,9 +6,12 @@ All settings are environment variables, and all are optional.
 | --- | --- | --- |
 | `LIGHTPUP_HOST` | `0.0.0.0` | IP address to listen on |
 | `LIGHTPUP_PORT` | `3000` | Port for the dashboard, API and proxy |
+| `LIGHTPUP_HTTPS_PORT` | off | Port for HTTPS, usually `443` |
 | `LIGHTPUP_DATA_DIR` | `~/.local/share/lightpup` | Database, certificates and known SSH hosts |
 | `LIGHTPUP_UI_DIR` | `../frontend/dist` | Built dashboard |
 | `LIGHTPUP_APP_URL` | `http://localhost:<port>` | Public URL, for OAuth, webhooks and invite links |
+| `LIGHTPUP_ACME_DIRECTORY` | Let's Encrypt | Another certificate authority that supports ACME |
+| `LIGHTPUP_ACME_ROOT` | | PEM file to trust for a private authority |
 | `RUST_LOG` | `info` | Log level |
 | `GITHUB_TOKEN` | | Used when no token is saved in the settings |
 | `GITHUB_WEBHOOK_SECRET` | generated | Overrides the generated webhook secret |
@@ -18,25 +21,39 @@ All settings are environment variables, and all are optional.
 
 ## HTTPS
 
-LightPup itself only speaks HTTP. Certificates on the Certificates page are stored but not served yet, and requesting one from Let's Encrypt does not work. Put a proxy such as Caddy in front:
-
-```
-paas.example.com, app.example.com {
-    reverse_proxy localhost:3000
-}
+```bash
+LIGHTPUP_PORT=80 LIGHTPUP_HTTPS_PORT=443 LIGHTPUP_APP_URL=https://paas.example.com ./lightpup
 ```
 
-Keep the original `Host` header (Caddy does so by default), because it decides which application answers. `X-Forwarded-Proto` and `X-Forwarded-For` are passed on to applications. Then set `LIGHTPUP_HOST=127.0.0.1`, so nobody can go around the proxy.
+LightPup then gets a certificate for the dashboard (the host of `LIGHTPUP_APP_URL`) and for the domain of every application on this server, within a minute of setting the domain. Certificates are renewed after two thirds of their life. By turning HTTPS on you accept the [Let's Encrypt terms](https://letsencrypt.org/repository/).
+
+- The domain must point to this server, and **port 80 must be reachable from the internet**: Let's Encrypt checks it. Keep it open for renewals.
+- Settings > Certificates shows the state of each domain and why an attempt failed. Failed attempts are repeated after 15 minutes, then ever more slowly, up to once a day. "Try now" does not wait, but Let's Encrypt allows only 5 failures per hour and domain.
+- Once a domain has a certificate, HTTP requests for it are redirected to HTTPS.
+- Names such as `localhost` or `nas.local` stay on HTTP.
+- You can upload your own certificate for a domain. It is never replaced automatically.
+
+Ports below 1024 need a permission. Give it to the binary (again after every update):
+
+```bash
+sudo setcap cap_net_bind_service=+ep backend/target/release/lightpup
+```
+
+or, in a systemd service, use `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
+
+### Behind another proxy
+
+If Caddy, Traefik or nginx already handles HTTPS, leave `LIGHTPUP_HTTPS_PORT` unset. Keep the original `Host` header, because it decides which application answers, and send `X-Forwarded-Proto` and `X-Forwarded-For`. Set `LIGHTPUP_HOST=127.0.0.1`, so nobody can go around the proxy.
 
 ## Roles and permissions
 
 - **admin**: everything, in every project.
-- **member**: create projects, manage servers, use the terminal.
+- **member**: create projects, manage servers. No terminal, unless an admin adds that permission.
 - **viewer**: read only.
 
 Members and viewers only see projects they belong to, and their role *in the project* decides what they can change. Whoever creates a project becomes its admin. Single abilities can be added per user: terminal, manage servers, deploy, manage projects, manage members.
 
-Members can open a shell on every server, including the one running LightPup. Give the role only to people you trust with that.
+The terminal gives full control of a server, so only admins have it by default. Be careful with members too: someone who can deploy a Compose file can give a container access to the host. Give the role only to people you trust.
 
 ## Security notes
 
