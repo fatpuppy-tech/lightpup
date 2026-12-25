@@ -20,6 +20,14 @@ describe('parseEnvText', () => {
   })
 })
 
+describe('app library', () => {
+  it('has unique ids and valid image names', () => {
+    expect(new Set(APP_PRESETS.map((p) => p.id)).size).toBe(APP_PRESETS.length)
+    const image = /^([a-z0-9.-]+\/)*[a-z0-9._-]+:[\w.-]+$/
+    expect(APP_PRESETS.filter((p) => !image.test(p.image)).map((p) => p.image)).toEqual([])
+  })
+})
+
 describe('preset defaults', () => {
   it('belong to existing presets', () => {
     const ids = new Set(APP_PRESETS.map((p) => p.id))
