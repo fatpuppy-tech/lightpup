@@ -52,11 +52,19 @@ pub struct Application {
     pub backup_schedule: Option<String>,
     /// How many automatic backups to keep.
     pub backup_keep: u32,
+    /// Create a preview for every pull request on GitHub.
+    pub preview_pull_requests: bool,
 }
 
 impl Application {
     pub fn is_compose(&self) -> bool {
         self.build_type == "docker_compose"
+    }
+
+    /// Branch that is deployed.
+    pub fn branch(&self) -> &str {
+        let branch = self.repo_branch.as_deref();
+        branch.filter(|b| !b.is_empty()).unwrap_or("main")
     }
 
     /// Host port the proxy forwards to.
@@ -93,10 +101,12 @@ pub struct PreviewEnvironment {
     pub status: String,
     pub expires_at: Option<String>,
     pub created_at: String,
-    /// Host port for the preview container (set after successful run).
+    /// Host port of its container. None while nothing is running.
     pub host_port: Option<u16>,
-    /// Docker container id (set after successful run; used for stop/remove on delete).
-    pub container_id: Option<String>,
+    /// Of the last build.
+    pub logs: Option<String>,
+    /// Number of the GitHub pull request that created it.
+    pub pull_request: Option<i64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, FromRow)]

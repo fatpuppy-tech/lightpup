@@ -14,7 +14,7 @@ use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 
 use crate::tls::IsHttps;
-use crate::{AppResult, AppState};
+use crate::{AppResult, AppState, Error};
 
 /// Shared, so connections to containers are reused.
 static CLIENT: LazyLock<Client<HttpConnector, Body>> =
@@ -80,9 +80,15 @@ async fn target_port(state: &AppState, host: &str) -> AppResult<Option<u16>> {
     if let Some(app) = state.db.get_application_by_domain(host).await? {
         return Ok(Some(app.live_port()));
     }
-    if host.ends_with(".preview.localhost") {
-        let preview = state.db.get_preview_by_url(host).await?;
-        return Ok(preview.and_then(|p| p.host_port));
+    if let Some(port) = state.db.get_preview_port(host).await? {
+        return Ok(Some(port));
+    }
+    let name = host.strip_suffix(state.config.preview_domain.as_str());
+    let is_preview = name.is_some_and(|n| n.ends_with('.'));
+    if is_preview && state.config.app_host().as_deref() != Some(host) {
+        return Err(Error::NotFound(
+            "This preview does not exist, or its first build has not finished yet".into(),
+        ));
     }
     Ok(None)
 }

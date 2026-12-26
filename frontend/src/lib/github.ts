@@ -9,3 +9,10 @@ export function githubRepoFromUrl(
   const label = `${match[1]}/${match[2].replace(/\.git$/i, '')}`
   return { label, href: `https://github.com/${label}` }
 }
+
+/** `owner/name` of a GitHub repository in any form LightPup accepts, or null if it is somewhere else. */
+export function githubRepoName(repoUrl?: string | null): string | null {
+  const repo = repoUrl?.trim() ?? ''
+  if (/^[\w.-]+\/[\w.-]+$/.test(repo) && !/^\.|^github\.com\//i.test(repo)) return repo
+  return githubRepoFromUrl(repo.replace(/^github\.com\//i, 'https://github.com/'))?.label ?? null
+}

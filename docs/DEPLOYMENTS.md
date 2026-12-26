@@ -96,12 +96,33 @@ An application's variables win over its project's. Changes apply from the next d
 1. Connect GitHub under Settings > Integrations, and set the server URL that GitHub can reach.
 2. Pick the repository in the application form. LightPup creates the webhook.
 
-To add the webhook by hand, use `POST <server URL>/api/webhooks/github`, content type JSON, and the secret shown under Integrations. Unsigned requests are rejected.
+To add the webhook by hand, use `POST <server URL>/api/webhooks/github`, content type JSON, the events *Pushes* and *Pull requests* (for [previews](#previews)), and the secret shown under Integrations. Unsigned requests are rejected.
 
 ## Schedules
 
 Five cron fields in UTC: minute, hour, day, month, weekday. As usual, 0 and 7 are Sunday.
 
-## Previews (API only)
+## Previews
 
-`POST /api/applications/:id/previews` with `{"branch": "feature/x", "expires_in_days": 7}` builds a branch and serves it at `<branch>-<id>.preview.localhost`. Expired previews are removed automatically. They use the application's variables, including its database.
+The **Previews** tab of an application that is built from a repository runs other branches next to it, on this server, each under its own address: `<branch>-<id>.<preview domain>`.
+
+- **Data**: a preview never touches the application's data. Volumes are not copied, and files a preview writes are lost when it is rebuilt. If LightPup manages the application's database, every preview gets an empty one of its own, which survives rebuilds.
+- **Variables**: previews get the application's variables. **Preview variables** replace them. Set them for everything a preview must not use, such as an *external* database or live payment keys.
+- **Updates**: a push to the branch rebuilds its preview, and deleting the branch deletes it. This needs the webhook described above. If a build fails, the previous one keeps running. A rebuild interrupts the preview for a few seconds.
+- **Expiry**: previews are deleted after the time you choose.
+- Anyone who knows the address can open a preview.
+
+**Preview pull requests** creates a preview for every pull request opened from now on, and deletes it when the pull request is closed, or 30 days after the last push. Pull requests from forks are ignored: their code would run with your variables. A webhook you added by hand needs the events *Pushes* and *Pull requests*.
+
+### Preview domain
+
+By default, addresses end with `.preview.localhost` and only open on the server itself. To make them public:
+
+1. Create a wildcard DNS record that points to the server: `*.preview.example.com`.
+2. Start LightPup with `LIGHTPUP_PREVIEW_DOMAIN=preview.example.com`. Existing previews keep their address; delete them and create them again.
+
+With `LIGHTPUP_HTTPS_PORT` set, every preview gets a certificate within a minute of its first build. Let's Encrypt issues at most 50 certificates per week for a domain and its subdomains. If you need more, put a proxy with a wildcard certificate in front of LightPup.
+
+### API
+
+`POST /api/applications/:id/previews` with `{"branch": "feature/x", "expires_in_days": 7}` creates a preview, or updates the one the branch already has. `POST .../previews/:id/rebuild` builds again, and `DELETE .../previews/:id` deletes.

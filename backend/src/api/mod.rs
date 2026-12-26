@@ -16,7 +16,7 @@ mod servers;
 mod ssl;
 mod types;
 mod users;
-mod validate;
+pub(crate) mod validate;
 mod webhooks;
 
 use crate::AppState;

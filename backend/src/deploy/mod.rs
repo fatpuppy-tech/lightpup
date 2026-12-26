@@ -228,7 +228,7 @@ pub async fn remove(state: &AppState, app: &Application, previews: &[PreviewEnvi
         }
     };
     for p in previews {
-        warn("a preview", preview::remove(state, p).await);
+        preview::clean_up(state, p).await;
     }
     // Even when no deployment succeeded: a failed one can leave a container and volumes.
     match target_server(state, app).await {

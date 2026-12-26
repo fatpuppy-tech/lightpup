@@ -147,6 +147,9 @@ fn apply(app: &mut Application, patch: ApplicationPatch) -> AppResult<()> {
         app.volumes = non_empty(volumes);
         deploy::parse_volumes(app.volumes.as_deref().unwrap_or_default())?;
     }
+    if let Some(enabled) = patch.preview_pull_requests {
+        app.preview_pull_requests = enabled;
+    }
     if let Some(timeout) = patch.health_timeout_secs {
         app.health_timeout_secs = timeout;
     }

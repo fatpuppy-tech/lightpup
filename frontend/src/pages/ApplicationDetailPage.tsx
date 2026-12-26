@@ -14,6 +14,7 @@ import { DeleteDataWarning } from '../components/molecules/DeleteDataWarning'
 import { Backups } from '../components/organisms/application/Backups'
 import { CronJobs } from '../components/organisms/application/CronJobs'
 import { DeploymentList } from '../components/organisms/application/DeploymentList'
+import { Previews } from '../components/organisms/application/Previews'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import type { Application, Deployment, Project } from '../lib/api'
@@ -29,6 +30,7 @@ import { lostData } from '../lib/lostData'
 const TABS = [
   { key: 'summary', label: 'Summary' },
   { key: 'deployments', label: 'Deployments' },
+  { key: 'previews', label: 'Previews', repositoryOnly: true },
   { key: 'logs', label: 'Logs' },
   { key: 'settings', label: 'Settings', editorsOnly: true },
   { key: 'backups', label: 'Backups', editorsOnly: true },
@@ -49,7 +51,10 @@ export function ApplicationDetailPage() {
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const tabs = TABS.filter((t) => editable || !t.editorsOnly)
+  const fromRepository = Boolean(app?.repo_url) && app?.build_type !== 'docker_compose'
+  const tabs = TABS.filter(
+    (t) => (editable || !t.editorsOnly) && (fromRepository || !t.repositoryOnly)
+  )
   const tab = tabs.find((t) => t.key === searchParams.get('tab'))?.key ?? 'summary'
   const switchTab = (key: string) => setSearchParams({ tab: key })
 
@@ -195,6 +200,7 @@ export function ApplicationDetailPage() {
                 onReleased={async () => void (await load())}
               />
             )}
+            {tab === 'previews' && <Previews app={app} editable={editable} onAppChanged={setApp} />}
             {tab === 'logs' && <ApplicationLogs appId={app.id} />}
             {tab === 'backups' && <Backups appId={app.id} appName={app.name} />}
             {tab === 'cron' && <CronJobs appId={app.id} />}

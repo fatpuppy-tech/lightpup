@@ -26,6 +26,7 @@ impl TestApp {
             backup_dir: dir.path().join("backups"),
             ui_dir: dir.path().join("ui"),
             app_url: "http://ui.test".into(),
+            preview_domain: "preview.test".into(),
         };
         let state = AppState::with_docker(config, None).await.unwrap();
         Self { state, dir }

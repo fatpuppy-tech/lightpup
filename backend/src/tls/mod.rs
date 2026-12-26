@@ -260,17 +260,16 @@ pub async fn keep_certificates(state: AppState) {
     }
 }
 
-/// Domains that should have a certificate: the dashboard's and those of applications on this server.
+/// Domains that should have a certificate: the dashboard's and those of applications and previews on
+/// this server.
 /// Empty while HTTPS is off.
 pub async fn wanted_domains(state: &AppState) -> AppResult<Vec<String>> {
     let mut domains = Vec::new();
     if state.config.https_listen.is_none() {
         return Ok(domains);
     }
-    let app_url = state.config.app_url.parse::<axum::http::Uri>().ok();
-    if let Some(host) = app_url.as_ref().and_then(|url| url.host()) {
-        domains.push(host.to_ascii_lowercase());
-    }
+    domains.extend(state.config.app_host());
+    domains.extend(state.db.get_preview_hosts().await?);
     for app in state.db.get_applications_with_domain().await? {
         if deploy::is_local(state, &app).await? {
             domains.extend(app.domain.map(|d| d.to_ascii_lowercase()));

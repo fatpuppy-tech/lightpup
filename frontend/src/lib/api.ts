@@ -35,6 +35,8 @@ export type Application = {
   database_kind?: string | null
   /** An admin allowed the Compose file to reach outside its containers. */
   compose_host_access?: boolean
+  /** Create a preview for every pull request on GitHub. */
+  preview_pull_requests: boolean
 }
 
 /** Body for creating (POST) and changing (PUT) an application. On change, null clears a setting. */
@@ -69,6 +71,22 @@ export type Deployment = {
   logs?: string | null
   started_at: string
   finished_at?: string | null
+}
+
+export type Preview = {
+  id: string
+  application_id: string
+  branch: string
+  /** Host name, without protocol and port */
+  url: string
+  status: 'pending' | 'building' | 'running' | 'failed'
+  expires_at: string | null
+  created_at: string
+  /** Not set while no container is running. After a failed build, the previous one may still be. */
+  host_port: number | null
+  logs: string | null
+  /** Number of the GitHub pull request that created it */
+  pull_request: number | null
 }
 
 export type ScheduledJob = {
@@ -498,6 +516,28 @@ export async function deleteApplicationEnv(
   key: string
 ): Promise<void> {
   await api(`/api/applications/${applicationId}/env/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  })
+}
+
+/** Variables that only previews of the application get. */
+export async function listPreviewEnv(applicationId: string): Promise<EnvVarItem[]> {
+  return api<EnvVarItem[]>(`/api/applications/${applicationId}/preview-env`)
+}
+
+export async function setPreviewEnv(
+  applicationId: string,
+  key: string,
+  value: string
+): Promise<EnvVarItem> {
+  return api<EnvVarItem>(`/api/applications/${applicationId}/preview-env`, {
+    method: 'POST',
+    body: JSON.stringify({ key: key.trim(), value }),
+  })
+}
+
+export async function deletePreviewEnv(applicationId: string, key: string): Promise<void> {
+  await api(`/api/applications/${applicationId}/preview-env/${encodeURIComponent(key)}`, {
     method: 'DELETE',
   })
 }

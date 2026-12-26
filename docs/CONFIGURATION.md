@@ -11,6 +11,7 @@ All settings are environment variables, and all are optional.
 | `LIGHTPUP_BACKUP_DIR` | `backups` in the data directory | Backups. Another disk protects against losing this one |
 | `LIGHTPUP_UI_DIR` | `../frontend/dist` | Built dashboard |
 | `LIGHTPUP_APP_URL` | `http://localhost:<port>` | Public URL, for OAuth, webhooks and invite links |
+| `LIGHTPUP_PREVIEW_DOMAIN` | `preview.localhost` | Previews are served at `<name>.<this domain>`. Needs a wildcard DNS record, see `DEPLOYMENTS.md` |
 | `LIGHTPUP_ACME_DIRECTORY` | Let's Encrypt | Another certificate authority that supports ACME |
 | `LIGHTPUP_ACME_ROOT` | | PEM file to trust for a private authority |
 | `RUST_LOG` | `info` | Log level |
@@ -26,7 +27,7 @@ All settings are environment variables, and all are optional.
 LIGHTPUP_PORT=80 LIGHTPUP_HTTPS_PORT=443 LIGHTPUP_APP_URL=https://paas.example.com ./lightpup
 ```
 
-LightPup then gets a certificate for the dashboard (the host of `LIGHTPUP_APP_URL`) and for the domain of every application on this server, within a minute of setting the domain. Certificates are renewed after two thirds of their life. By turning HTTPS on you accept the [Let's Encrypt terms](https://letsencrypt.org/repository/).
+LightPup then gets a certificate for the dashboard (the host of `LIGHTPUP_APP_URL`) and for the domain of every application and preview on this server, within a minute of setting the domain. Certificates are renewed after two thirds of their life. By turning HTTPS on you accept the [Let's Encrypt terms](https://letsencrypt.org/repository/).
 
 - The domain must point to this server, and **port 80 must be reachable from the internet**: Let's Encrypt checks it. Keep it open for renewals.
 - Settings > Certificates shows the state of each domain and why an attempt failed. Failed attempts are repeated after 15 minutes, then ever more slowly, up to once a day. "Try now" does not wait, but Let's Encrypt allows only 5 failures per hour and domain.

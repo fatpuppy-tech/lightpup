@@ -3,6 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use crate::api::validate::valid_domain;
+
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
 #[derive(Debug, Clone)]
@@ -23,6 +25,8 @@ pub struct Config {
     pub ui_dir: PathBuf,
     /// Public dashboard URL for invite links, OAuth and webhooks (`LIGHTPUP_APP_URL`).
     pub app_url: String,
+    /// Previews are served at `<name>.<this domain>` (`LIGHTPUP_PREVIEW_DOMAIN`).
+    pub preview_domain: String,
 }
 
 impl Config {
@@ -67,7 +71,19 @@ impl Config {
                 .unwrap_or_else(|| format!("http://localhost:{port}"))
                 .trim_end_matches('/')
                 .to_string(),
+            preview_domain: match var("LIGHTPUP_PREVIEW_DOMAIN") {
+                // `*.example.com` is how DNS records write it.
+                Some(v) => valid_domain(v.trim().trim_start_matches("*."))
+                    .map_err(|e| anyhow::anyhow!("LIGHTPUP_PREVIEW_DOMAIN: {e}"))?,
+                None => "preview.localhost".to_string(),
+            },
         })
+    }
+
+    /// Host name of the dashboard, in lowercase.
+    pub fn app_host(&self) -> Option<String> {
+        let url = self.app_url.parse::<axum::http::Uri>().ok()?;
+        url.host().map(str::to_ascii_lowercase)
     }
 }
 
@@ -93,6 +109,7 @@ mod tests {
             "LIGHTPUP_HTTPS_PORT" => Some("8443".into()),
             "LIGHTPUP_DATA_DIR" => Some("/srv/lightpup".into()),
             "LIGHTPUP_APP_URL" => Some("https://paas.example.com/".into()),
+            "LIGHTPUP_PREVIEW_DOMAIN" => Some("*.Preview.example.com".into()),
             _ => None,
         })
         .unwrap();
@@ -101,6 +118,8 @@ mod tests {
         assert_eq!(config.data_dir, PathBuf::from("/srv/lightpup"));
         assert_eq!(config.backup_dir, PathBuf::from("/srv/lightpup/backups"));
         assert_eq!(config.app_url, "https://paas.example.com");
+        assert_eq!(config.app_host().unwrap(), "paas.example.com");
+        assert_eq!(config.preview_domain, "preview.example.com");
     }
 
     #[test]

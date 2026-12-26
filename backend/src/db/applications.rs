@@ -11,9 +11,10 @@ impl Database {
             "INSERT INTO applications (id, project_id, name, domain, image, port, port_primary, \
              port_staging, repo_url, repo_branch, dockerfile_path, dockerfile_content, \
              docker_compose_content, build_type, node_id, health_path, health_timeout_secs, \
-             volumes, database_kind, created_at, updated_at, compose_host_access) \
+             volumes, database_kind, created_at, updated_at, compose_host_access, \
+             preview_pull_requests) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?20, ?21)",
+             ?18, ?19, ?20, ?20, ?21, ?22)",
         )
         .bind(&app.id)
         .bind(&app.project_id)
@@ -36,6 +37,7 @@ impl Database {
         .bind(&app.database_kind)
         .bind(&now)
         .bind(app.compose_host_access)
+        .bind(app.preview_pull_requests)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -48,7 +50,7 @@ impl Database {
              repo_branch = ?7, dockerfile_path = ?8, dockerfile_content = ?9, \
              docker_compose_content = ?10, build_type = ?11, node_id = ?12, health_path = ?13, \
              health_timeout_secs = ?14, volumes = ?15, updated_at = ?16, \
-             compose_host_access = ?17 WHERE id = ?1",
+             compose_host_access = ?17, preview_pull_requests = ?18 WHERE id = ?1",
         )
         .bind(&app.id)
         .bind(&app.name)
@@ -67,6 +69,7 @@ impl Database {
         .bind(&app.volumes)
         .bind(Utc::now().to_rfc3339())
         .bind(app.compose_host_access)
+        .bind(app.preview_pull_requests)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -182,20 +185,17 @@ impl Database {
         .await?)
     }
 
-    /// Applications built from `repo` (`owner/name`) at `branch`.
-    pub async fn find_app_ids_by_repo(&self, repo: &str, branch: &str) -> AppResult<Vec<String>> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, repo_url FROM applications \
-             WHERE repo_url IS NOT NULL AND COALESCE(NULLIF(repo_branch, ''), 'main') = ?1",
-        )
-        .bind(branch)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|(_, url)| github_repo_name(url).eq_ignore_ascii_case(repo))
-            .map(|(id, _)| id)
-            .collect())
+    /// Applications built from `repo` (`owner/name`), whatever the branch.
+    pub async fn find_apps_by_repo(&self, repo: &str) -> AppResult<Vec<Application>> {
+        let mut apps: Vec<Application> =
+            sqlx::query_as("SELECT * FROM applications WHERE repo_url IS NOT NULL")
+                .fetch_all(&self.pool)
+                .await?;
+        apps.retain(|app| {
+            let url = app.repo_url.as_deref().unwrap_or_default();
+            github_repo_name(url).eq_ignore_ascii_case(repo)
+        });
+        Ok(apps)
     }
 }
 

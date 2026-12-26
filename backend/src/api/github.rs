@@ -329,7 +329,7 @@ async fn create_webhook(
             "content_type": "json",
             "secret": webhook_secret(&state.db).await?,
         },
-        "events": ["push"],
+        "events": ["push", "pull_request"],
         "active": true,
     });
     // Updating an existing hook also repairs one with an outdated secret.

@@ -19,6 +19,7 @@ async fn main() -> anyhow::Result<()> {
     if interrupted > 0 {
         tracing::warn!("Marked {interrupted} interrupted deployment(s) as failed");
     }
+    state.db.fail_interrupted_previews().await?;
     backup::recover(&state).await?;
     tokio::spawn(cron::run(state.clone()));
     tokio::spawn(backup::keep_own_database(state.clone()));

@@ -11,20 +11,35 @@ use crate::{AppResult, Database, Error};
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
+/// Where a log is saved.
+enum Target {
+    Memory,
+    Deployment(String),
+    Preview(String),
+}
+
 /// Log of one deployment, saved to the database as it grows so the UI can follow along.
 pub struct DeployLog {
     db: Arc<Database>,
-    /// `None` keeps the log in memory only.
-    deployment_id: Option<String>,
+    target: Target,
     text: String,
     last_flush: Option<Instant>,
 }
 
 impl DeployLog {
+    /// Without a deployment, the log is only kept in memory.
     pub fn new(db: Arc<Database>, deployment_id: Option<String>) -> Self {
+        Self::with_target(db, deployment_id.map_or(Target::Memory, Target::Deployment))
+    }
+
+    pub fn for_preview(db: Arc<Database>, preview_id: String) -> Self {
+        Self::with_target(db, Target::Preview(preview_id))
+    }
+
+    fn with_target(db: Arc<Database>, target: Target) -> Self {
         Self {
             db,
-            deployment_id,
+            target,
             text: String::new(),
             last_flush: None,
         }
@@ -45,14 +60,21 @@ impl DeployLog {
 
     async fn save(&mut self, status: &str) {
         self.last_flush = Some(Instant::now());
-        if let Some(id) = &self.deployment_id {
-            let result = self
-                .db
-                .update_deployment_status(id, status, Some(&self.text))
-                .await;
-            if let Err(e) = result {
-                tracing::error!("Saving the log of deployment {id}: {e}");
+        let text = Some(self.text.as_str());
+        let result = match &self.target {
+            Target::Memory => return,
+            Target::Deployment(id) => self.db.update_deployment_status(id, status, text).await,
+            Target::Preview(id) => {
+                let status = match status {
+                    "running" => "building",
+                    "success" => "running",
+                    other => other,
+                };
+                self.db.update_preview_status(id, status, text).await
             }
+        };
+        if let Err(e) = result {
+            tracing::error!("Saving a deployment log: {e}");
         }
     }
 

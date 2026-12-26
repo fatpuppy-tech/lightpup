@@ -47,6 +47,8 @@ pub struct ApplicationPatch {
     pub volumes: Option<Option<String>>,
     /// Admins only.
     pub compose_host_access: Option<bool>,
+    /// Create a preview for every pull request on GitHub.
+    pub preview_pull_requests: Option<bool>,
 }
 
 #[derive(Deserialize)]

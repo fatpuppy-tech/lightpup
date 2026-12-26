@@ -145,18 +145,20 @@ pub fn load_script(kind: &str) -> AppResult<&'static str> {
 /// Start the database if needed and wait until it accepts connections.
 pub async fn ensure_running(state: &AppState, app: &Application) -> AppResult<()> {
     let mut log = DeployLog::new(state.db.clone(), None);
-    start(state, app, &mut log).await
+    start(state, app, &app.id, &mut log).await
 }
 
-/// Like [`ensure_running`], and tell the deployment log about it.
+/// Like [`ensure_running`], and tell the deployment log about it. `owner_id` is the application, or
+/// a preview of it that has its own database.
 pub(super) async fn start(
     state: &AppState,
     app: &Application,
+    owner_id: &str,
     log: &mut DeployLog,
 ) -> AppResult<()> {
     let docker = state.docker()?;
     let engine = engine(app.database_kind.as_deref().unwrap_or_default())?;
-    let name = container_name(&app.id);
+    let name = container_name(owner_id);
     match docker.container_state(&name).await? {
         ContainerState::Healthy => return Ok(()),
         ContainerState::Running => {}

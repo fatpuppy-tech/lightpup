@@ -26,10 +26,7 @@ pub(super) async fn build(
     let dir = dir.path();
 
     if let Some(repo) = &app.repo_url {
-        let branch = branch
-            .or(app.repo_branch.as_deref())
-            .filter(|b| !b.is_empty())
-            .unwrap_or("main");
+        let branch = branch.unwrap_or(app.branch());
         clone(state, repo, branch, dir, log).await?;
         if app.build_type != "docker" {
             return railpack(tag, dir, log).await;

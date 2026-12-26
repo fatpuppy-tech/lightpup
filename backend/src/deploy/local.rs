@@ -44,7 +44,7 @@ pub(super) async fn deploy(
 ) -> AppResult<()> {
     let docker = state.docker()?;
     if app.database_kind.is_some() {
-        database::start(state, app, log).await?;
+        database::start(state, app, &app.id, log).await?;
     }
     let [old, new] = container_names(app);
     let slot = if app.live_slot == "secondary" {
@@ -88,15 +88,7 @@ pub(super) async fn deploy(
     .await;
 
     if let Err(e) = started {
-        if let Ok(output) = docker.container_logs(&new, 50).await {
-            if !output.trim().is_empty() {
-                log.line(&format!(
-                    "Last output of the container:\n{}",
-                    output.trim_end()
-                ))
-                .await;
-            }
-        }
+        log_output(docker, &new, log).await;
         docker.remove_container(&new).await?;
         if exclusive && docker.container_state(&old).await? != ContainerState::Missing {
             docker.start_container(&old).await?;
@@ -111,8 +103,19 @@ pub(super) async fn deploy(
     state.db.set_application_status(&app.id, "running").await
 }
 
+/// Show why a container failed.
+pub(super) async fn log_output(docker: &DockerManager, container: &str, log: &mut DeployLog) {
+    if let Ok(output) = docker.container_logs(container, 50).await {
+        let output = output.trim_end();
+        if !output.is_empty() {
+            log.line(&format!("Last output of the container:\n{output}"))
+                .await;
+        }
+    }
+}
+
 /// With a health path: wait for a successful response. Without: make sure it doesn't exit at once.
-async fn wait_until_ready(
+pub(super) async fn wait_until_ready(
     docker: &DockerManager,
     app: &Application,
     container: &str,
