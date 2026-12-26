@@ -7,6 +7,7 @@ Docs index: `README.md`. Local run instructions: `GETTING_STARTED.md`.
 - **`backend/`**: Rust (Axum) HTTP API, SQLite via `sqlx`, Docker integration
 - **`frontend/`**: React + Vite + TypeScript dashboard
 - **`docs/`**: project docs and screenshots
+- **`install.sh`**, **`scripts/package.sh`**: installer and the package it installs
 
 ### Backend modules (`backend/src/`)
 
@@ -57,6 +58,18 @@ Never change a migration that has been released: sqlx compares checksums and ref
 ## Tests
 
 `cargo test` runs the real router on a temporary database, without Docker (`backend/tests/common`). Changes to `deploy/` or `docker/` also need a try with real containers. For `tls/acme.rs`, use [Pebble](https://github.com/letsencrypt/pebble), never the real Let's Encrypt: set `LIGHTPUP_ACME_DIRECTORY` and `LIGHTPUP_ACME_ROOT` (`test/certs/pebble.minica.pem`), and `httpPort` in its configuration to `LIGHTPUP_PORT`.
+
+## Releases
+
+1. Set the version in `backend/Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit both.
+2. Push a tag with the same version: `git tag v0.2.0 && git push origin v0.2.0`.
+
+`.github/workflows/release.yml` then builds the packages for x86-64 and ARM64 and publishes them with `install.sh`. To try the installer with your own build, on a machine you can reset:
+
+```bash
+scripts/package.sh
+sudo ./install.sh --file dist/lightpup-linux-x86_64.tar.gz
+```
 
 ## Formatting and linting
 

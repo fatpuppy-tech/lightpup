@@ -23,7 +23,17 @@ A lightweight, self-hosted PaaS platform built with Rust and React.
 - **Backend**: Rust with Axum, SQLite
 - **Frontend**: React + Vite + TypeScript
 
-## Quick Start
+## Installation
+
+On a Linux server with systemd and Docker:
+
+```bash
+curl -fsSL https://github.com/fatpuppy-tech/lightpup/releases/latest/download/install.sh | sudo bash
+```
+
+Run it again to update. See `docs/INSTALL.md` for a domain with HTTPS, and for where everything is.
+
+## Running from source
 
 Build the dashboard once, then run the backend, which serves both on port 3000:
 
@@ -63,7 +73,8 @@ pnpm build
 
 ## Docs
 
-- **Getting started**: `docs/GETTING_STARTED.md`
+- **Installing on a server**: `docs/INSTALL.md`
+- **Getting started** (local development): `docs/GETTING_STARTED.md`
 - **Deployments**: `docs/DEPLOYMENTS.md`
 - **Configuration and security**: `docs/CONFIGURATION.md`
 - **Development notes**: `docs/DEVELOPMENT.md`

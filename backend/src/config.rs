@@ -66,7 +66,7 @@ impl Config {
             data_dir,
             ui_dir: var("LIGHTPUP_UI_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("../frontend/dist")),
+                .unwrap_or_else(default_ui_dir),
             app_url: var("LIGHTPUP_APP_URL")
                 .unwrap_or_else(|| format!("http://localhost:{port}"))
                 .trim_end_matches('/')
@@ -85,6 +85,15 @@ impl Config {
         let url = self.app_url.parse::<axum::http::Uri>().ok()?;
         url.host().map(str::to_ascii_lowercase)
     }
+}
+
+/// `ui` next to the program, as in a release, else the build in the source tree.
+fn default_ui_dir() -> PathBuf {
+    let program = std::env::current_exe().ok();
+    program
+        .and_then(|p| Some(p.parent()?.join("ui")))
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| PathBuf::from("../frontend/dist"))
 }
 
 fn default_data_dir() -> PathBuf {

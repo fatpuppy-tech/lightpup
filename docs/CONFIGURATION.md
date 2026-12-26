@@ -1,6 +1,6 @@
 ## Configuration
 
-All settings are environment variables, and all are optional.
+All settings are environment variables, and all are optional. With the [installer](INSTALL.md), they are in `/etc/lightpup/lightpup.env`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ All settings are environment variables, and all are optional.
 | `LIGHTPUP_HTTPS_PORT` | off | Port for HTTPS, usually `443` |
 | `LIGHTPUP_DATA_DIR` | `~/.local/share/lightpup` | Database, certificates and known SSH hosts |
 | `LIGHTPUP_BACKUP_DIR` | `backups` in the data directory | Backups. Another disk protects against losing this one |
-| `LIGHTPUP_UI_DIR` | `../frontend/dist` | Built dashboard |
+| `LIGHTPUP_UI_DIR` | `ui` next to the program, else `../frontend/dist` | Built dashboard |
 | `LIGHTPUP_APP_URL` | `http://localhost:<port>` | Public URL, for OAuth, webhooks and invite links |
 | `LIGHTPUP_PREVIEW_DOMAIN` | `preview.localhost` | Previews are served at `<name>.<this domain>`. Needs a wildcard DNS record, see `DEPLOYMENTS.md` |
 | `LIGHTPUP_ACME_DIRECTORY` | Let's Encrypt | Another certificate authority that supports ACME |
@@ -35,7 +35,7 @@ LightPup then gets a certificate for the dashboard (the host of `LIGHTPUP_APP_UR
 - Names such as `localhost` or `nas.local` stay on HTTP.
 - You can upload your own certificate for a domain. It is never replaced automatically.
 
-Ports below 1024 need a permission. Give it to the binary (again after every update):
+The installer sets this up with `--domain`. If you run LightPup by hand, ports below 1024 need a permission. Give it to the binary (again after every update):
 
 ```bash
 sudo setcap cap_net_bind_service=+ep backend/target/release/lightpup

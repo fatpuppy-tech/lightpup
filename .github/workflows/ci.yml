@@ -49,3 +49,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh scripts/package.sh
