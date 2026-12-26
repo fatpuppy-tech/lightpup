@@ -22,7 +22,7 @@ export function SettingsUserEditPage() {
   const { userId } = useParams()
   const navigate = useNavigate()
   const { user: currentUser } = useAuth()
-  const toast = useToast()
+  const { toast } = useToast()
   const [targetUser, setTargetUser] = useState<UserInfo | null>(null)
   const [adminCount, setAdminCount] = useState<number>(0)
   const [loading, setLoading] = useState(true)

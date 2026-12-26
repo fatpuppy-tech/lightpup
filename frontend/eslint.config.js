@@ -20,4 +20,9 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // A context file exports its provider together with its hook.
+    files: ['src/contexts/**'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])

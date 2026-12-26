@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use crate::{AppResult, Error};
 
-use super::Database;
+use super::{Application, Database};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -15,8 +17,7 @@ impl Database {
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(key, value)| EnvVar { key, value })
@@ -32,8 +33,7 @@ impl Database {
         .bind(key)
         .bind(value)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -42,8 +42,7 @@ impl Database {
             .bind(project_id)
             .bind(key)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         if r.rows_affected() == 0 {
             return Err(Error::NotFound(format!("project env key {}", key)));
         }
@@ -56,8 +55,7 @@ impl Database {
         )
         .bind(application_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(key, value)| EnvVar { key, value })
@@ -78,8 +76,7 @@ impl Database {
         .bind(key)
         .bind(value)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -88,32 +85,67 @@ impl Database {
             .bind(application_id)
             .bind(key)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         if r.rows_affected() == 0 {
             return Err(Error::NotFound(format!("application env key {}", key)));
         }
         Ok(())
     }
 
-    /// Collect all env vars for a deployment: project env first, then application env (app overrides).
-    pub async fn get_deploy_env(&self, application_id: &str) -> AppResult<Vec<String>> {
-        let project_id = match self.get_project_id_for_application(application_id).await? {
-            Some(p) => p,
-            None => return Ok(Vec::new()),
-        };
-        let project_vars = self.list_project_env(&project_id).await?;
-        let app_vars = self.list_application_env(application_id).await?;
-        let mut by_key: std::collections::HashMap<String, String> = project_vars
+    /// Variables that only the application's previews get.
+    pub async fn list_preview_env(&self, application_id: &str) -> AppResult<Vec<EnvVar>> {
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT key, value FROM preview_env WHERE application_id = ?1 ORDER BY key",
+        )
+        .bind(application_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
             .into_iter()
-            .map(|e| (e.key, e.value))
-            .collect();
-        for e in app_vars {
-            by_key.insert(e.key, e.value);
-        }
-        Ok(by_key
-            .into_iter()
-            .map(|(k, v)| format!("{}={}", k, v))
+            .map(|(key, value)| EnvVar { key, value })
             .collect())
+    }
+
+    pub async fn set_preview_env(
+        &self,
+        application_id: &str,
+        key: &str,
+        value: &str,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO preview_env (application_id, key, value) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(application_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(application_id)
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_preview_env(&self, application_id: &str, key: &str) -> AppResult<()> {
+        let r = sqlx::query("DELETE FROM preview_env WHERE application_id = ?1 AND key = ?2")
+            .bind(application_id)
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(Error::NotFound(format!("preview env key {key}")));
+        }
+        Ok(())
+    }
+
+    /// Environment of a deployed container, sorted by name. The application's variables win over
+    /// the project's.
+    pub async fn get_deploy_env(&self, app: &Application) -> AppResult<BTreeMap<String, String>> {
+        let mut env = BTreeMap::new();
+        for var in self.list_project_env(&app.project_id).await? {
+            env.insert(var.key, var.value);
+        }
+        for var in self.list_application_env(&app.id).await? {
+            env.insert(var.key, var.value);
+        }
+        Ok(env)
     }
 }

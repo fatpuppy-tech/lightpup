@@ -1,77 +1,103 @@
-//! Deployments list and get API.
+//! Deployments: trigger, release an earlier one, list.
 
-use crate::api::error::error_response;
-use crate::api::types::DashboardDeployment;
-use crate::AppState;
+use crate::api::auth::CurrentUser;
+use crate::api::permissions::{deployable_app, viewable_app, visible_project_ids};
+use crate::api::validate::invalid;
+use crate::db::{Deployment, RecentDeployment};
+use crate::{deploy, AppResult, AppState};
 use axum::{
     extract::{Path, Query, State},
-    response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 
-const DEFAULT_LIMIT: u32 = 20;
-const MAX_LIMIT: u32 = 100;
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/applications/:id/deploy", post(deploy_application))
+        .route("/api/applications/:id/release", post(release))
+        .route("/api/applications/:id/deployments", get(list))
+        .route("/api/deployments/recent", get(list_recent))
+        .route("/api/deployments/:id", get(get_one))
+}
 
-#[derive(Debug, Deserialize)]
-struct ListDeploymentsQuery {
+#[derive(Deserialize)]
+struct DeployRequest {
+    #[serde(default)]
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct ReleaseRequest {
+    deployment_id: String,
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
     limit: Option<u32>,
     offset: Option<u32>,
 }
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/applications/:id/deployments", get(list_deployments))
-        .route("/api/deployments/recent", get(list_recent_deployments))
-        .route("/api/deployments/:id", get(get_deployment))
+async fn deploy_application(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(app_id): Path<String>,
+    Json(payload): Json<DeployRequest>,
+) -> AppResult<Json<Deployment>> {
+    let app = deployable_app(&state, &user, &app_id).await?;
+    Ok(Json(deploy::start(&state, app, payload.version).await?))
 }
 
-async fn list_deployments(
+async fn release(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(app_id): Path<String>,
-    Query(q): Query<ListDeploymentsQuery>,
-) -> Response {
-    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
-    let offset = q.offset.unwrap_or(0);
-    match state
+    Json(payload): Json<ReleaseRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let app = deployable_app(&state, &user, &app_id).await?;
+    let deployment = state.db.get_deployment(&payload.deployment_id).await?;
+    if deployment.application_id != app_id {
+        return invalid("Deployment does not belong to this application");
+    }
+    let logs = deploy::release(&state, &app, &deployment).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Release completed",
+        "logs": logs
+    })))
+}
+
+async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(app_id): Path<String>,
+    Query(query): Query<ListQuery>,
+) -> AppResult<Json<Vec<Deployment>>> {
+    viewable_app(&state, &user, &app_id).await?;
+    let limit = query.limit.unwrap_or(20);
+    let offset = query.offset.unwrap_or(0);
+    let deployments = state
         .db
         .get_deployments_paginated(&app_id, limit, offset)
-        .await
-    {
-        Ok(deploys) => Json(deploys).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+        .await?;
+    Ok(Json(deployments))
 }
 
-async fn list_recent_deployments(State(state): State<AppState>) -> Response {
-    match state.db.get_recent_deployments_with_app(20).await {
-        Ok(pairs) => {
-            let deploys: Vec<DashboardDeployment> = pairs
-                .into_iter()
-                .map(|(d, app_name, app_domain)| DashboardDeployment {
-                    id: d.id,
-                    application_id: d.application_id,
-                    application_name: app_name,
-                    application_domain: app_domain,
-                    version: d.version,
-                    status: d.status,
-                    started_at: d.started_at,
-                    finished_at: d.finished_at,
-                })
-                .collect();
-            Json(deploys).into_response()
-        }
-        Err(e) => error_response(&e).into_response(),
-    }
-}
-
-async fn get_deployment(
+async fn list_recent(
     State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<RecentDeployment>>> {
+    let visible = visible_project_ids(&state, &user).await?;
+    let deployments = state.db.get_recent_deployments(visible.as_deref(), 20);
+    Ok(Json(deployments.await?))
+}
+
+async fn get_one(
+    State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    match state.db.get_deployment(&id).await {
-        Ok(deploy) => Json(deploy).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Deployment>> {
+    let deployment = state.db.get_deployment(&id).await?;
+    viewable_app(&state, &user, &deployment.application_id).await?;
+    Ok(Json(deployment))
 }

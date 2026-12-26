@@ -1,323 +1,321 @@
-//! Applications CRUD API. Mutations require project-level write access; list/get require view.
+//! Applications: settings, environment variables, and what is running.
+
 use crate::api::auth::CurrentUser;
-use crate::api::error::{self, error_response, validate_domain_optional, validate_name, validate_port};
-use crate::api::permissions::{require_can_mutate_project, require_can_view_project, require_member, visible_project_ids};
-use crate::api::types::{CreateApplicationRequest, EnvVarResponse, SetEnvVarRequest, UpdateApplicationRequest};
-use crate::AppState;
+use crate::api::permissions::{
+    deployable_app, editable_app, require_project_edit, require_project_view, viewable_app,
+    visible_project_ids,
+};
+use crate::api::types::{ApplicationPatch, CreateApplicationRequest};
+use crate::api::validate::{
+    invalid, non_empty, valid_domain, valid_env_key, valid_name, NAME_MAX_LEN,
+};
+use crate::db::{Application, EnvVar, PreviewEnvironment};
+use crate::deploy::{self, database};
+use crate::{AppResult, AppState, Error};
 use axum::{
-    extract::{Path, State},
-    response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{delete, get, post},
     Json, Router,
 };
+use serde::Deserialize;
 use uuid::Uuid;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/environments/:id", get(get_environment))
-        .route("/api/environments/:id/applications", get(list_applications).post(create_application))
+        .route(
+            "/api/projects/:id/applications",
+            get(list_applications).post(create_application),
+        )
+        .route("/api/applications", get(list_recent_applications))
         .route(
             "/api/applications/:id",
             get(get_application)
-                .delete(delete_application)
-                .put(update_application),
+                .put(update_application)
+                .patch(update_application)
+                .delete(delete_application),
         )
-        .route("/api/applications/:id/env", get(list_application_env).post(set_application_env))
-        .route("/api/applications/:id/env/:key", delete(delete_application_env))
-        .route("/api/applications", get(list_recent_applications))
-}
-
-async fn get_environment(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(id): Path<String>,
-) -> Response {
-    let env = match state.db.get_environment(&id).await {
-        Ok(e) => e,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_view_project(&state, &current_user, &env.project_id).await {
-        return resp;
-    }
-    Json(env).into_response()
+        .route("/api/applications/:id/start", post(start_application))
+        .route("/api/applications/:id/stop", post(stop_application))
+        .route("/api/applications/:id/logs", get(application_logs))
+        .route("/api/applications/:id/env", get(list_env).post(set_env))
+        .route("/api/applications/:id/env/:key", delete(delete_env))
 }
 
 async fn list_applications(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(env_id): Path<String>,
-) -> Response {
-    let env = match state.db.get_environment(&env_id).await {
-        Ok(e) => e,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_view_project(&state, &current_user, &env.project_id).await {
-        return resp;
-    }
-    match state.db.get_applications(&env_id).await {
-        Ok(apps) => Json(apps).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    user: CurrentUser,
+    Path(project_id): Path<String>,
+) -> AppResult<Json<Vec<Application>>> {
+    require_project_view(&state, &user, &project_id).await?;
+    Ok(Json(state.db.get_applications(&project_id).await?))
 }
 
-async fn create_application(
+async fn list_recent_applications(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(env_id): Path<String>,
-    Json(payload): Json<CreateApplicationRequest>,
-) -> Response {
-    let env = match state.db.get_environment(&env_id).await {
-        Ok(e) => e,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &env.project_id).await {
-        return resp;
-    }
-    if let Err(msg) = validate_name(&payload.name, error::NAME_MAX_LEN) {
-        return error::bad_request("Invalid application name", Some(msg)).into_response();
-    }
-    if let Err(msg) = validate_domain_optional(payload.domain.as_deref()) {
-        return error::bad_request("Invalid domain", Some(msg)).into_response();
-    }
-    if let Err(msg) = validate_port(payload.port) {
-        return error::bad_request("Invalid port", Some(msg)).into_response();
-    }
-    if payload.image.trim().is_empty() {
-        return error::bad_request("Image is required", None::<&str>).into_response();
-    }
-    let used_ports = match state.db.get_used_host_ports().await {
-        Ok(p) => p,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    let port_staging = (payload.port + 1..=65535u16)
-        .find(|p| !used_ports.contains(p))
-        .unwrap_or(payload.port.wrapping_add(1));
-    let id = Uuid::new_v4().to_string();
-    let build_type = payload
-        .build_type
-        .as_deref()
-        .unwrap_or("static")
-        .to_string();
-    match state
-        .db
-        .create_application(
-            &id,
-            &env_id,
-            payload.name.trim(),
-            payload.domain.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()),
-            payload.image.trim(),
-            payload.port,
-            port_staging,
-            payload.repo_url.as_deref(),
-            payload.repo_branch.as_deref(),
-            payload.dockerfile_path.as_deref(),
-            payload.dockerfile_content.as_deref(),
-            payload.docker_compose_content.as_deref(),
-            &build_type,
-            payload.server_id.as_deref(),
-        )
-    .await
-    {
-        Ok(_) => match state.db.get_application(&id).await {
-            Ok(app) => Json(app).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
-        Err(e) => error_response(&e).into_response(),
-    }
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Application>>> {
+    let visible = visible_project_ids(&state, &user).await?;
+    let apps = state.db.get_recent_applications(visible.as_deref(), 12);
+    Ok(Json(apps.await?))
 }
 
 async fn get_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    match state.db.get_application(&id).await {
-        Ok(app) => Json(app).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Application>> {
+    Ok(Json(viewable_app(&state, &user, &id).await?))
 }
 
-/// Recent applications for dashboard; filtered by visible projects when user has project_members.
-async fn list_recent_applications(
+async fn create_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-) -> Response {
-    let visible_ids = visible_project_ids(&state, &current_user.id, &current_user.role).await;
-    let apps_with_project: Vec<_> = match state.db.get_recent_applications_with_project_ids(12).await {
-        Ok(a) => a,
-        Err(e) => return error_response(&e).into_response(),
+    user: CurrentUser,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreateApplicationRequest>,
+) -> AppResult<Json<Application>> {
+    require_project_edit(&state, &user, &project_id).await?;
+    let mut app = Application {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        build_type: "static".into(),
+        port: 80,
+        ..Default::default()
     };
-    let apps: Vec<_> = match &visible_ids {
-        None => apps_with_project.into_iter().map(|(app, _)| app).collect(),
-        Some(ids) => apps_with_project
-            .into_iter()
-            .filter(|(_, pid)| ids.contains(pid))
-            .map(|(app, _)| app)
-            .collect(),
-    };
-    Json(apps).into_response()
+    let host_access = payload.settings.compose_host_access;
+    apply(&mut app, payload.settings)?;
+    set_host_access(&user, None, &mut app, host_access)?;
+    validate(&state, &app).await?;
+
+    // The user's own variables may refer to the connection settings: `${DB_HOST}`.
+    let mut env = std::collections::BTreeMap::new();
+    if let Some(kind) = non_empty(payload.db_preset_id) {
+        let name = non_empty(payload.db_name).unwrap_or_else(|| app.name.clone());
+        env = database::connection_env(&kind, &app.id, &name)?;
+        app.database_kind = Some(kind);
+    }
+    let database_env = env.clone();
+    for (key, mut value) in payload.env {
+        for (name, replacement) in &database_env {
+            value = value.replace(&format!("${{{name}}}"), replacement);
+        }
+        env.insert(valid_env_key(&key)?.to_string(), value);
+    }
+
+    [app.port_primary, app.port_staging] = deploy::allocate_ports(&state).await?;
+    state.db.create_application(&app).await?;
+    for (key, value) in env {
+        state.db.set_application_env(&app.id, &key, &value).await?;
+    }
+    Ok(Json(state.db.get_application(&app.id).await?))
 }
 
 async fn update_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-    Json(payload): Json<UpdateApplicationRequest>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
+    Json(patch): Json<ApplicationPatch>,
+) -> AppResult<Json<Application>> {
+    let before = editable_app(&state, &user, &id).await?;
+    let mut app = before.clone();
+    let host_access = patch.compose_host_access;
+    apply(&mut app, patch)?;
+    set_host_access(&user, Some(&before), &mut app, host_access)?;
+    validate(&state, &app).await?;
+    state.db.update_application(&app).await?;
+    Ok(Json(state.db.get_application(&id).await?))
+}
+
+/// Copy the fields present in the request. For optional settings, null or "" clears them.
+fn apply(app: &mut Application, patch: ApplicationPatch) -> AppResult<()> {
+    if let Some(name) = patch.name {
+        app.name = valid_name(&name, NAME_MAX_LEN)?.to_string();
     }
-    if let Some(ref name) = payload.name {
-        if let Err(msg) = validate_name(name, error::NAME_MAX_LEN) {
-            return error::bad_request("Invalid application name", Some(msg)).into_response();
+    if let Some(image) = patch.image {
+        app.image = image.trim().to_string();
+    }
+    if let Some(port) = patch.port {
+        app.port = port;
+    }
+    if let Some(build_type) = patch.build_type {
+        app.build_type = build_type;
+    }
+    if let Some(domain) = patch.domain {
+        app.domain = non_empty(domain).map(|d| valid_domain(&d)).transpose()?;
+    }
+    if let Some(volumes) = patch.volumes {
+        app.volumes = non_empty(volumes);
+        deploy::parse_volumes(app.volumes.as_deref().unwrap_or_default())?;
+    }
+    if let Some(enabled) = patch.preview_pull_requests {
+        app.preview_pull_requests = enabled;
+    }
+    if let Some(timeout) = patch.health_timeout_secs {
+        app.health_timeout_secs = timeout;
+    }
+    for (target, value) in [
+        (&mut app.repo_url, patch.repo_url),
+        (&mut app.repo_branch, patch.repo_branch),
+        (&mut app.dockerfile_path, patch.dockerfile_path),
+        (&mut app.dockerfile_content, patch.dockerfile_content),
+        (
+            &mut app.docker_compose_content,
+            patch.docker_compose_content,
+        ),
+        (&mut app.node_id, patch.server_id),
+        (&mut app.health_path, patch.health_path),
+    ] {
+        if let Some(value) = value {
+            *target = non_empty(value);
         }
     }
-    if let Some(ref domain) = payload.domain {
-        if let Err(msg) = validate_domain_optional(Some(domain.as_str())) {
-            return error::bad_request("Invalid domain", Some(msg)).into_response();
-        }
+    Ok(())
+}
+
+/// Host access is an admin's approval of one particular Compose file. Others can keep or drop it,
+/// but not grant it, and it ends when they change the file.
+fn set_host_access(
+    user: &CurrentUser,
+    before: Option<&Application>,
+    app: &mut Application,
+    requested: Option<bool>,
+) -> AppResult<()> {
+    let granted = before.is_some_and(|b| b.compose_host_access);
+    if user.is_admin() {
+        app.compose_host_access = requested.unwrap_or(granted);
+        return Ok(());
     }
-    if let Some(port) = payload.port {
-        if let Err(msg) = validate_port(port) {
-            return error::bad_request("Invalid port", Some(msg)).into_response();
-        }
+    if requested == Some(true) && !granted {
+        return Err(Error::Forbidden(
+            "Only an admin can allow access to the server".into(),
+        ));
     }
-    if payload.image.as_ref().map(|s| s.trim().is_empty()).unwrap_or(false) {
-        return error::bad_request("Image cannot be empty", None::<&str>).into_response();
+    let same_file = before.is_some_and(|b| b.docker_compose_content == app.docker_compose_content);
+    app.compose_host_access = granted && same_file && requested != Some(false);
+    Ok(())
+}
+
+async fn validate(state: &AppState, app: &Application) -> AppResult<()> {
+    if app.name.is_empty() {
+        return invalid("Name is required");
     }
-    match state
-        .db
-        .update_application(
-            &id,
-            payload.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-            payload.image.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-            payload.port,
-            payload.domain.as_deref().map(|s| s.trim()),
-            payload.repo_url.as_deref(),
-            payload.repo_branch.as_deref(),
-            payload.dockerfile_path.as_deref(),
-            payload.dockerfile_content.as_deref(),
-            payload.docker_compose_content.as_deref(),
-            payload.build_type.as_deref(),
-            payload.server_id.as_ref().map(|o| o.as_deref()),
-            payload.health_path.as_ref().map(|o| o.as_deref()),
-            payload.health_timeout_secs,
-        )
-        .await
+    if app.image.is_empty() || app.image.contains(char::is_whitespace) || app.image.starts_with('-')
     {
-        Ok(_) => match state.db.get_application(&id).await {
-            Ok(app) => Json(app).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
-        Err(e) => error_response(&e).into_response(),
+        return invalid("Image must be a Docker image name");
     }
+    if app.port == 0 {
+        return invalid("Port must be between 1 and 65535");
+    }
+    if !["static", "docker", "docker_compose", "railpack"].contains(&app.build_type.as_str()) {
+        return invalid("build_type must be static, docker, docker_compose or railpack");
+    }
+    if app.is_compose() && app.docker_compose_content.is_none() {
+        return invalid("Compose file is required");
+    }
+    if let Some(server) = &app.node_id {
+        state.db.get_node(server).await?;
+    }
+    if let Some(domain) = &app.domain {
+        let owner = state.db.get_application_by_domain(domain).await?;
+        if owner.is_some_and(|other| other.id != app.id) {
+            return Err(Error::AlreadyExists(format!(
+                "The domain {domain} is already used by another application"
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn delete_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    match state.db.delete_application(&id).await {
-        Ok(_) => Json(serde_json::json!({"deleted": true})).into_response(),
-        Err(e) => error_response(&e).into_response(),
+) -> AppResult<Json<serde_json::Value>> {
+    let app = editable_app(&state, &user, &id).await?;
+    let previews = state.db.get_previews(&app.id).await?;
+    state.db.delete_application(&app.id).await?;
+    tokio::spawn(async move { remove_all(&state, vec![(app, previews)]).await });
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+/// Remove what deleted applications were running. Run it in the background: it can wait for a
+/// running deployment, or for a remote server.
+pub(super) async fn remove_all(
+    state: &AppState,
+    apps: Vec<(Application, Vec<PreviewEnvironment>)>,
+) {
+    for (app, previews) in apps {
+        deploy::remove(state, &app, &previews).await;
     }
 }
 
-async fn list_application_env(
+async fn start_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    match state.db.list_application_env(&id).await {
-        Ok(vars) => Json(
-            vars.into_iter()
-                .map(|e| EnvVarResponse {
-                    key: e.key,
-                    value: e.value,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Application>> {
+    let app = deployable_app(&state, &user, &id).await?;
+    deploy::set_running(&state, &app, true).await?;
+    Ok(Json(state.db.get_application(&id).await?))
 }
 
-async fn set_application_env(
+async fn stop_application(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-    Json(payload): Json<SetEnvVarRequest>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    let key = payload.key.trim();
-    if key.is_empty() {
-        return error::bad_request("Invalid key", Some("Key cannot be empty")).into_response();
-    }
-    match state.db.set_application_env(&id, key, payload.value.as_str()).await {
-        Ok(_) => (
-            axum::http::StatusCode::CREATED,
-            Json(EnvVarResponse {
-                key: key.to_string(),
-                value: payload.value,
-            }),
-        )
-            .into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Application>> {
+    let app = deployable_app(&state, &user, &id).await?;
+    deploy::set_running(&state, &app, false).await?;
+    Ok(Json(state.db.get_application(&id).await?))
 }
 
-async fn delete_application_env(
+#[derive(Deserialize)]
+struct LogsQuery {
+    tail: Option<usize>,
+}
+
+async fn application_logs(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Query(query): Query<LogsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let app = viewable_app(&state, &user, &id).await?;
+    let tail = query.tail.unwrap_or(200).min(5000);
+    let logs = deploy::logs(&state, &app, tail).await?;
+    Ok(Json(serde_json::json!({ "logs": logs })))
+}
+
+async fn list_env(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<EnvVar>>> {
+    viewable_app(&state, &user, &id).await?;
+    Ok(Json(state.db.list_application_env(&id).await?))
+}
+
+async fn set_env(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(mut var): Json<EnvVar>,
+) -> AppResult<(StatusCode, Json<EnvVar>)> {
+    editable_app(&state, &user, &id).await?;
+    var.key = valid_env_key(&var.key)?.to_string();
+    state
+        .db
+        .set_application_env(&id, &var.key, &var.value)
+        .await?;
+    Ok((StatusCode::CREATED, Json(var)))
+}
+
+async fn delete_env(
+    State(state): State<AppState>,
+    user: CurrentUser,
     Path((id, key)): Path<(String, String)>,
-) -> Response {
-    let project_id = match state.db.get_project_id_for_application(&id).await {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return error_response(&crate::Error::NotFound(format!("Application {} not found", id))).into_response(),
-        Err(e) => return error_response(&e).into_response(),
-    };
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    if let Err(e) = state.db.delete_application_env(&id, &key).await {
-        return error_response(&e).into_response();
-    }
-    (axum::http::StatusCode::NO_CONTENT, ()).into_response()
+) -> AppResult<StatusCode> {
+    editable_app(&state, &user, &id).await?;
+    state.db.delete_application_env(&id, &key).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

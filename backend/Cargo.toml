@@ -2,7 +2,7 @@
 name = "lightpup"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.80"
 
 [[bin]]
 name = "lightpup"
@@ -17,11 +17,10 @@ axum = { version = "0.7", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 bollard = "0.16"
 futures-util = "0.3"
 tower-http = { version = "0.5", features = ["cors", "trace", "fs", "set-header"] }
-governor = "0.6"
-tower_governor = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1"
@@ -29,18 +28,18 @@ anyhow = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 cron = "0.12"
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tempfile = "3"
+flate2 = "1"
+rusty-s3 = "0.7"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
-http-body-util = "0.1"
 axum-extra = { version = "0.9", features = ["typed-header", "cookie"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "http2", "rustls-tls-native-roots"] }
 cookie = "0.18"
 urlencoding = "2"
 headers = "0.3"
-camino = "1"
 directories = "5"
-async-trait = "0.1"
 base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
@@ -49,20 +48,11 @@ argon2 = "0.5"
 totp-rs = { version = "5", features = ["otpauth", "gen_secret"] }
 rand = "0.8"
 http = "1"
-tokio-rustls = "0.26"
-rustls = "0.23"
-acme-lib = "0.9"
-rustls-pemfile = "2"
-webpki-roots = "0.26"
-pem = "3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring", "rcgen"] }
 pty-process = { version = "0.5", features = ["async"] }
-rsa = "0.9"
 x509-parser = "0.16"
-rcgen = "0.13"
-der-parser = "9"
-
-[target.'cfg(not(target_env = "musl"))'.dependencies]
-jemallocator = "0.5"
 
 [profile.release]
 lto = true
@@ -72,3 +62,7 @@ strip = true
 
 [profile.dev]
 opt-level = 0
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

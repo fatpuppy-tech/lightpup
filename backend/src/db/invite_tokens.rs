@@ -1,6 +1,6 @@
 use chrono::{Duration, Utc};
 
-use crate::{AppResult, Error};
+use crate::AppResult;
 
 use super::Database;
 
@@ -29,8 +29,7 @@ impl Database {
         .bind(&now_s)
         .bind(&expires_s)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -42,8 +41,7 @@ impl Database {
         .bind(token)
         .bind(&now)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(row)
     }
 
@@ -53,8 +51,7 @@ impl Database {
             .bind(&now)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 }

@@ -21,7 +21,7 @@ export function ProjectsPage() {
     () => api<Project[]>('/api/projects'),
     []
   )
-  const projects = data ?? []
+  const projects = useMemo(() => data ?? [], [data])
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return projects
@@ -36,7 +36,7 @@ export function ProjectsPage() {
     <div className="flex-1 min-h-screen bg-zinc-950 flex flex-col">
       <PageHeader
         title="Projects"
-        description="Your projects and their environments. Each project has environments (e.g. production, staging) and deployable applications."
+        description="Groups of applications that belong together."
         actions={
           <Button onClick={() => navigate('/projects/new')} size="md" disabled={!editable}>
             New project
@@ -74,7 +74,7 @@ export function ProjectsPage() {
             title={projects.length === 0 ? 'No projects yet' : 'No matching projects'}
             description={
               projects.length === 0
-                ? 'Create a project to add environments and deploy applications.'
+                ? 'Create a project to deploy applications.'
                 : 'Try a different search.'
             }
             action={

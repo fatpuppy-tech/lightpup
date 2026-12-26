@@ -1,625 +1,402 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import type { Application, Server } from '../../lib/api'
-import { api } from '../../lib/api'
-import { AppPresetSelector } from '../molecules/AppPresetSelector'
+import type { Application, ApplicationPayload, Server } from '../../lib/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { api, isAdmin } from '../../lib/api'
 import type { AppPreset } from '../../lib/appPresets'
+import { formatEnvText, parseEnvText } from '../../lib/envText'
+import { PRESET_DEFAULTS, presetEnv } from '../../lib/presetDefaults'
+import { Button } from '../atoms/Button'
+import { Input } from '../atoms/Input'
+import { Textarea } from '../atoms/Textarea'
+import { AppPresetSelector } from '../molecules/AppPresetSelector'
+import { FormField } from '../molecules/FormField'
+import { OptionCard } from '../molecules/OptionCard'
+import { GithubRepoPicker } from './GithubRepoPicker'
 
-type DeployMethod = 'quick' | 'github' | 'custom'
+type Source = 'image' | 'repo' | 'dockerfile' | 'compose'
 
-type GithubRepo = {
-  id: number
-  name: string
-  full_name: string
-  html_url: string
-  private: boolean
-  default_branch: string
+const SOURCES: { key: Source; title: string; description: string }[] = [
+  { key: 'image', title: 'Docker image', description: 'From the app library or any registry' },
+  { key: 'repo', title: 'Git repository', description: 'Build and deploy your code' },
+  { key: 'dockerfile', title: 'Dockerfile', description: 'Paste one, without other files' },
+  { key: 'compose', title: 'Docker Compose', description: 'Several containers together' },
+]
+
+const SELECT_CLASS =
+  'w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-emerald-500'
+
+function sourceOf(app: Partial<Application> | undefined): Source {
+  if (app?.build_type === 'docker_compose') return 'compose'
+  if (app?.repo_url) return 'repo'
+  return app?.dockerfile_content ? 'dockerfile' : 'image'
 }
 
-type GithubSettings = {
-  token: string | null
-  webhook_secret: string | null
-  server_url: string | null
-}
-
-export function ApplicationForm({
-  initial,
-  onSubmit,
-  disabled: formDisabled,
-}: {
-  initial?: Partial<Application>
-  onSubmit: (payload: {
-    name: string
-    domain?: string | null
-    image: string
-    port: number
-    repo_url?: string | null
-    repo_branch?: string | null
-    dockerfile_path?: string | null
-    build_type?: 'static' | 'docker' | 'docker_compose' | 'railpack'
-    server_id?: string | null
-    dockerfile_content?: string | null
-    docker_compose_content?: string | null
-    health_path?: string | null
-    health_timeout_secs?: number | null
-  }) => Promise<void>
-  /** When true, submit button is disabled (e.g. viewer role). */
+type ApplicationFormProps = {
+  /** The application to edit; leave out to create one. */
+  initial?: Application
+  onSubmit: (payload: ApplicationPayload) => Promise<void>
+  /** Disables submitting, e.g. for viewers. */
   disabled?: boolean
-}) {
-  const [deployMethod, setDeployMethod] = useState<DeployMethod>(
-    initial?.repo_url ? 'github' : initial?.dockerfile_content || initial?.docker_compose_content ? 'custom' : 'quick'
-  )
-  const [selectedPreset, setSelectedPreset] = useState<AppPreset | null>(null)
-  const [buildType, setBuildType] = useState<'docker' | 'docker_compose'>('docker')
-  const [githubBuildType, setGithubBuildType] = useState<'railpack' | 'docker'>(
-    initial?.build_type === 'docker' && initial?.repo_url ? 'docker' : 'railpack'
-  )
-  const [dockerfilePath, setDockerfilePath] = useState(initial?.dockerfile_path ?? 'Dockerfile')
-  const [name, setName] = useState(initial?.name ?? '')
-  const [customImage, setCustomImage] = useState('')
-  const [domain, setDomain] = useState(initial?.domain ?? '')
-  const [image, setImage] = useState(initial?.image ?? '')
-  const [port, setPort] = useState(initial?.port ?? 80)
-  const [repoUrl, setRepoUrl] = useState(initial?.repo_url ?? '')
-  const [repoBranch, setRepoBranch] = useState(initial?.repo_branch ?? 'main')
-  const [dockerfileContent, setDockerfileContent] = useState(initial?.dockerfile_content ?? '')
-  const [dockerComposeContent, setDockerComposeContent] = useState(initial?.docker_compose_content ?? '')
-  const [serverId, setServerId] = useState<string>(initial?.server_id ?? '')
-  const [healthPath, setHealthPath] = useState(initial?.health_path ?? '')
-  const [healthTimeoutSecs, setHealthTimeoutSecs] = useState(initial?.health_timeout_secs ?? 5)
+}
+
+export function ApplicationForm({ initial, onSubmit, disabled }: ApplicationFormProps) {
+  const admin = isAdmin(useAuth().user)
+  const [source, setSource] = useState<Source>(sourceOf(initial))
+  const [preset, setPreset] = useState<AppPreset | null>(null)
   const [servers, setServers] = useState<Server[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  
-  // GitHub integration state
-  const [githubSettings, setGithubSettings] = useState<GithubSettings | null>(null)
-  const [githubRepos, setGithubRepos] = useState<GithubRepo[]>([])
-  const [githubLoading, setGithubLoading] = useState(false)
-  const [repoSearch, setRepoSearch] = useState('')
-  const [creatingWebhook, setCreatingWebhook] = useState(false)
+  const [form, setForm] = useState({
+    name: initial?.name ?? '',
+    image: sourceOf(initial) === 'image' ? (initial?.image ?? '') : '',
+    port: String(initial?.port ?? 80),
+    domain: initial?.domain ?? '',
+    repoUrl: initial?.repo_url ?? '',
+    repoBranch: initial?.repo_branch ?? 'main',
+    useDockerfile: initial?.build_type === 'docker',
+    dockerfilePath: initial?.dockerfile_path ?? 'Dockerfile',
+    dockerfile: initial?.dockerfile_content ?? '',
+    compose: initial?.docker_compose_content ?? '',
+    hostAccess: initial?.compose_host_access ?? false,
+    serverId: initial?.server_id ?? '',
+    healthPath: initial?.health_path ?? '',
+    healthTimeout: String(initial?.health_timeout_secs ?? 5),
+    volumes: initial?.volumes ?? '',
+    env: '',
+    database: '',
+    databaseName: '',
+  })
+
+  function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }))
+  }
 
   useEffect(() => {
-    api<Server[]>('/api/servers').then(setServers).catch(() => setServers([]))
-    checkGithubSettings()
+    api<Server[]>('/api/servers')
+      .then(setServers)
+      .catch(() => setServers([]))
   }, [])
 
-  async function checkGithubSettings() {
-    try {
-      const settings = await api<GithubSettings>('/api/settings/github')
-      setGithubSettings(settings)
-      if (settings.token) {
-        const repos = await api<{ login: string; repos: GithubRepo[] }>('/api/github/repos')
-        setGithubRepos(repos.repos || [])
-      }
-    } catch (e) {
-      console.error('Failed to fetch GitHub settings:', e)
+  function applyPreset(next: AppPreset) {
+    const defaults = PRESET_DEFAULTS[next.id]
+    const previousName = preset?.name.toLowerCase()
+    setPreset(next)
+    setForm((prev) => ({
+      ...prev,
+      image: next.image,
+      port: String(next.defaultPort || 80),
+      // Follow the preset until the user picks a name.
+      name: !prev.name || prev.name === previousName ? next.name.toLowerCase() : prev.name,
+      volumes: defaults?.volumes?.join('\n') ?? '',
+      env: formatEnvText(presetEnv(next.id)),
+      database: defaults?.database ?? '',
+    }))
+  }
+
+  function payload(): ApplicationPayload {
+    const repo = source === 'repo'
+    return {
+      name: form.name.trim(),
+      image: source === 'image' ? form.image.trim() : 'built-by-lightpup',
+      port: Number(form.port),
+      domain: form.domain.trim() || null,
+      build_type:
+        source === 'image'
+          ? 'static'
+          : source === 'compose'
+            ? 'docker_compose'
+            : source === 'repo' && !form.useDockerfile
+              ? 'railpack'
+              : 'docker',
+      repo_url: repo ? form.repoUrl.trim() : null,
+      repo_branch: repo ? form.repoBranch.trim() || 'main' : null,
+      dockerfile_path: repo && form.useDockerfile ? form.dockerfilePath.trim() : null,
+      dockerfile_content: source === 'dockerfile' ? form.dockerfile : null,
+      docker_compose_content: source === 'compose' ? form.compose : null,
+      ...(admin && { compose_host_access: source === 'compose' && form.hostAccess }),
+      server_id: form.serverId || null,
+      health_path: form.healthPath.trim() || null,
+      health_timeout_secs: Number(form.healthTimeout) || null,
+      volumes: source === 'compose' ? null : form.volumes.trim() || null,
+      ...(!initial && {
+        env: parseEnvText(form.env),
+        db_preset_id: source === 'compose' ? null : form.database || null,
+        db_name: form.databaseName.trim() || null,
+      }),
     }
   }
 
-  async function handleSelectRepo(repo: GithubRepo) {
-    setRepoUrl(repo.html_url)
-    setRepoBranch(repo.default_branch)
-    setRepoSearch('')
-    
-    // Auto-create webhook
-    if (githubSettings?.server_url) {
-      setCreatingWebhook(true)
-      try {
-        const [owner, repoName] = repo.full_name.split('/')
-        await api(`/api/github/repos/${owner}/${repoName}/webhook`, { method: 'POST' })
-      } catch (e) {
-        console.error('Failed to create webhook:', e)
-      } finally {
-        setCreatingWebhook(false)
-      }
-    }
-  }
-
-  useEffect(() => {
-    if (!initial) {
-      setImage('')
-      setPort(80)
-      setSelectedPreset(null)
-    }
-  }, [initial])
-
-  function applyPreset(preset: AppPreset) {
-    setSelectedPreset(preset)
-    setImage(preset.image)
-    setPort(preset.defaultPort)
-    if (!name) {
-      setName(preset.name.toLowerCase())
-    }
+  function missing(): string | null {
+    if (source === 'image' && !form.image.trim()) return 'Pick an app or enter a Docker image'
+    if (source === 'repo' && !form.repoUrl.trim()) return 'Enter a repository'
+    if (source === 'dockerfile' && !form.dockerfile.trim()) return 'Paste a Dockerfile'
+    if (source === 'compose' && !form.compose.trim()) return 'Paste a Compose file'
+    if (!form.name.trim()) return 'Enter a name'
+    return null
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    setError(null)
-
-    if (!name) {
-      setError('Application name is required')
-      return
-    }
-
-    if (deployMethod === 'quick' && !image) {
-      setError('Please select an application from the library')
-      return
-    }
-
-    if (deployMethod === 'github' && !repoUrl) {
-      setError('Please select a repository')
-      return
-    }
-
-    if (deployMethod === 'custom') {
-      if (buildType === 'docker' && !dockerfileContent) {
-        setError('Dockerfile content is required')
-        return
-      }
-      if (buildType === 'docker_compose' && !dockerComposeContent) {
-        setError('Docker Compose content is required')
-        return
-      }
-    }
-
+    const problem = missing()
+    setError(problem)
+    if (problem) return
     setSaving(true)
     try {
-      const buildTypeValue = deployMethod === 'quick' 
-        ? 'static' 
-        : deployMethod === 'github' 
-          ? githubBuildType 
-          : buildType
-
-      await onSubmit({
-        name,
-        domain: domain || null,
-        image: deployMethod === 'quick' ? image : deployMethod === 'github' ? 'git-built' : (buildType === 'docker_compose' ? 'docker-compose' : customImage || 'custom-dockerfile'),
-        port: deployMethod === 'custom' && buildType === 'docker_compose' ? 80 : port,
-        repo_url: deployMethod === 'github' ? repoUrl : null,
-        repo_branch: deployMethod === 'github' ? repoBranch : null,
-        dockerfile_path: deployMethod === 'github' && githubBuildType === 'docker' ? dockerfilePath : null,
-        build_type: buildTypeValue,
-        server_id: serverId || null,
-        dockerfile_content: deployMethod === 'custom' && buildType === 'docker' ? dockerfileContent : null,
-        docker_compose_content: deployMethod === 'custom' && buildType === 'docker_compose' ? dockerComposeContent : null,
-        health_path: healthPath.trim() || null,
-        health_timeout_secs: healthTimeoutSecs > 0 ? healthTimeoutSecs : null,
-      })
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to create application')
+      await onSubmit(payload())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the application')
     } finally {
       setSaving(false)
     }
   }
 
-  const isGithubConnected = !!(githubSettings?.token)
-  const filteredRepos = githubRepos.filter(repo =>
-    repo.name.toLowerCase().includes(repoSearch.toLowerCase()) ||
-    repo.full_name.toLowerCase().includes(repoSearch.toLowerCase())
-  )
-
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {error && (
-        <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/50 text-red-400 text-sm">
-          {error}
-        </div>
-      )}
-
-      {/* Deployment Method Selection */}
-      <div>
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-          How do you want to deploy?
-        </p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <button
-            type="button"
-            onClick={() => setDeployMethod('quick')}
-            className={`p-4 rounded-lg border text-left transition-all ${
-              deployMethod === 'quick'
-                ? 'border-emerald-500 bg-emerald-500/10'
-                : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${deployMethod === 'quick' ? 'bg-emerald-500/20' : 'bg-zinc-800'}`}>
-                <svg className={`w-5 h-5 ${deployMethod === 'quick' ? 'text-emerald-400' : 'text-zinc-400'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-medium text-zinc-100">Quick Deploy</div>
-                <div className="text-xs text-zinc-500 mt-0.5">Pick from app library</div>
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDeployMethod('github')}
-            className={`p-4 rounded-lg border text-left transition-all ${
-              deployMethod === 'github'
-                ? 'border-emerald-500 bg-emerald-500/10'
-                : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${deployMethod === 'github' ? 'bg-emerald-500/20' : 'bg-zinc-800'}`}>
-                <svg className={`w-5 h-5 ${deployMethod === 'github' ? 'text-emerald-400' : 'text-zinc-400'}`} viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M12 .5C5.648.5.5 5.648.5 12c0 5.088 3.292 9.395 7.868 10.917.576.108.787-.248.787-.556 0-.275-.01-1.003-.015-1.97-3.2.695-3.875-1.542-3.875-1.542-.524-1.33-1.28-1.685-1.28-1.685-1.046-.715.08-.7.08-.7 1.158.081 1.767 1.19 1.767 1.19 1.028 1.763 2.697 1.254 3.354.959.104-.745.402-1.255.73-1.542-2.555-.291-5.238-1.278-5.238-5.686 0-1.256.45-2.283 1.188-3.087-.12-.292-.516-1.468.112-3.06 0 0 .968-.31 3.172 1.178A11.02 11.02 0 0 1 12 5.31c.98.004 1.968.133 2.89.39 2.202-1.488 3.168-1.178 3.168-1.178.63 1.592.234 2.768.115 3.06.74.804 1.186 1.831 1.186 3.087 0 4.42-2.688 5.392-5.252 5.678.414.357.784 1.062.784 2.14 0 1.545-.014 2.79-.014 3.17 0 .31.208.67.794.556C20.21 21.39 23.5 17.084 23.5 12 23.5 5.648 18.352.5 12 .5Z" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-medium text-zinc-100">GitHub Repo</div>
-                <div className="text-xs text-zinc-500 mt-0.5">Build from repository</div>
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDeployMethod('custom')}
-            className={`p-4 rounded-lg border text-left transition-all ${
-              deployMethod === 'custom'
-                ? 'border-emerald-500 bg-emerald-500/10'
-                : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${deployMethod === 'custom' ? 'bg-emerald-500/20' : 'bg-zinc-800'}`}>
-                <svg className={`w-5 h-5 ${deployMethod === 'custom' ? 'text-emerald-400' : 'text-zinc-400'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="16 18 22 12 16 6" />
-                  <polyline points="8 6 2 12 8 18" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-medium text-zinc-100">Custom Build</div>
-                <div className="text-xs text-zinc-500 mt-0.5">Dockerfile or Compose</div>
-              </div>
-            </div>
-          </button>
-        </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {SOURCES.map(({ key, ...option }) => (
+          <OptionCard key={key} {...option} selected={source === key} onSelect={() => setSource(key)} />
+        ))}
       </div>
 
-      {/* Quick Deploy - App Library */}
-      {deployMethod === 'quick' && (
-        <div>
-          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-            Select Application
-          </p>
-          <AppPresetSelector
-            selectedPreset={selectedPreset}
-            onSelect={applyPreset}
-          />
-          {image && (
-            <div className="mt-4 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
-              <div className="text-sm text-zinc-300">
-                Selected: <span className="font-medium text-zinc-100">{image}</span>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* GitHub Repo */}
-      {deployMethod === 'github' && (
-        <div>
-          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-            Repository
-          </p>
-          {!isGithubConnected ? (
-            <div className="p-6 rounded-lg border border-zinc-700 bg-zinc-900 text-center">
-              <svg className="w-12 h-12 mx-auto text-zinc-500" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 .5C5.648.5.5 5.648.5 12c0 5.088 3.292 9.395 7.868 10.917.576.108.787-.248.787-.556 0-.275-.01-1.003-.015-1.97-3.2.695-3.875-1.542-3.875-1.542-.524-1.33-1.28-1.685-1.28-1.685-1.046-.715.08-.7.08-.7 1.158.081 1.767 1.19 1.767 1.19 1.028 1.763 2.697 1.254 3.354.959.104-.745.402-1.255.73-1.542-2.555-.291-5.238-1.278-5.238-5.686 0-1.256.45-2.283 1.188-3.087-.12-.292-.516-1.468.112-3.06 0 0 .968-.31 3.172 1.178A11.02 11.02 0 0 1 12 5.31c.98.004 1.968.133 2.89.39 2.202-1.488 3.168-1.178 3.168-1.178.63 1.592.234 2.768.115 3.06.74.804 1.186 1.831 1.186 3.087 0 4.42-2.688 5.392-5.252 5.678.414.357.784 1.062.784 2.14 0 1.545-.014 2.79-.014 3.17 0 .31.208.67.794.556C20.21 21.39 23.5 17.084 23.5 12 23.5 5.648 18.352.5 12 .5Z" />
-              </svg>
-              <p className="mt-3 text-zinc-300">Connect GitHub in Settings to deploy from repositories</p>
-              <Link
-                to="/settings/integrations"
-                className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-500 text-zinc-950 text-sm font-medium hover:bg-emerald-400"
-              >
-                Go to Settings
-              </Link>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <input
-                type="text"
-                value={repoSearch}
-                onChange={(e) => setRepoSearch(e.target.value)}
-                placeholder="Search repositories..."
-                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
-              />
-
-              {repoSearch && (
-                <div className="max-h-48 overflow-y-auto border border-zinc-700 rounded-md bg-zinc-900">
-                  {filteredRepos.length === 0 ? (
-                    <div className="p-3 text-sm text-zinc-500 text-center">No repositories found</div>
-                  ) : (
-                    filteredRepos.map(repo => (
-                      <button
-                        key={repo.id}
-                        type="button"
-                        onClick={() => handleSelectRepo(repo)}
-                        className="w-full p-3 text-left hover:bg-zinc-800 border-b border-zinc-800 last:border-0"
-                      >
-                        <div className="font-medium text-zinc-100">{repo.full_name}</div>
-                        <div className="text-xs text-zinc-500">
-                          {repo.private ? 'Private' : 'Public'} - {repo.default_branch}
-                        </div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {repoUrl && (
-                <>
-                  <div className="p-3 rounded-md bg-emerald-500/10 border border-emerald-500/30">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-medium text-zinc-100">{repoUrl}</div>
-                        <div className="text-xs text-zinc-500">Branch: {repoBranch}</div>
-                        {creatingWebhook && (
-                          <div className="text-xs text-emerald-400 mt-1">Setting up auto-deploy webhook...</div>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRepoUrl('')
-                          setRepoBranch('main')
-                        }}
-                        className="text-xs text-zinc-500 hover:text-zinc-300"
-                      >
-                        Change
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-                      Build Type
-                    </p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setGithubBuildType('railpack')}
-                        className={`p-3 rounded-lg border text-left transition-all ${
-                          githubBuildType === 'railpack'
-                            ? 'border-emerald-500 bg-emerald-500/10'
-                            : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-                        }`}
-                      >
-                        <div className="font-medium text-zinc-100">Railpack</div>
-                        <div className="text-xs text-zinc-500 mt-0.5">Auto-detect &amp; build</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGithubBuildType('docker')}
-                        className={`p-3 rounded-lg border text-left transition-all ${
-                          githubBuildType === 'docker'
-                            ? 'border-emerald-500 bg-emerald-500/10'
-                            : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-                        }`}
-                      >
-                        <div className="font-medium text-zinc-100">Dockerfile</div>
-                        <div className="text-xs text-zinc-500 mt-0.5">Use repo Dockerfile</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {githubBuildType === 'docker' && (
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-400 mb-1">
-                        Dockerfile Path
-                      </label>
-                      <input
-                        value={dockerfilePath}
-                        onChange={(e) => setDockerfilePath(e.target.value)}
-                        placeholder="Dockerfile"
-                        className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
-                      />
-                      <p className="text-xs text-zinc-500 mt-1">
-                        Path to Dockerfile relative to the repository root
-                      </p>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Custom Build */}
-      {deployMethod === 'custom' && (
+      {source === 'image' && (
         <div className="space-y-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-            Build Type
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setBuildType('docker')}
-              className={`p-3 rounded-lg border text-center transition-all ${
-                buildType === 'docker'
-                  ? 'border-emerald-500 bg-emerald-500/10'
-                  : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-              }`}
-            >
-              <div className="font-medium text-zinc-100">Dockerfile</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setBuildType('docker_compose')}
-              className={`p-3 rounded-lg border text-center transition-all ${
-                buildType === 'docker_compose'
-                  ? 'border-emerald-500 bg-emerald-500/10'
-                  : 'border-zinc-700 bg-zinc-900 hover:border-zinc-600'
-              }`}
-            >
-              <div className="font-medium text-zinc-100">Docker Compose</div>
-            </button>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">
-              Custom Image Name (optional)
-            </label>
-            <input
-              value={customImage}
-              onChange={(e) => setCustomImage(e.target.value)}
-              placeholder="my-custom-app:latest"
-              className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
+          {!initial && <AppPresetSelector selectedPreset={preset} onSelect={applyPreset} />}
+          <FormField label="Image" hint={initial ? undefined : 'Filled in by the library; any other image works too.'}>
+            <Input
+              value={form.image}
+              onChange={(e) => set('image', e.target.value)}
+              placeholder="ghcr.io/owner/app:latest"
             />
-            <p className="text-xs text-zinc-500 mt-1">
-              Give your custom build a name to identify it in Docker
-            </p>
+          </FormField>
+        </div>
+      )}
+
+      {source === 'repo' && (
+        <div className="space-y-4">
+          <GithubRepoPicker
+            repoUrl={form.repoUrl}
+            branch={form.repoBranch}
+            onChange={(repoUrl, repoBranch) => setForm((prev) => ({ ...prev, repoUrl, repoBranch }))}
+          />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <OptionCard
+              title="Detect automatically"
+              description="Railpack recognises Node, Python, Go, PHP and more"
+              selected={!form.useDockerfile}
+              onSelect={() => set('useDockerfile', false)}
+            />
+            <OptionCard
+              title="Dockerfile"
+              description="Use the one in the repository"
+              selected={form.useDockerfile}
+              onSelect={() => set('useDockerfile', true)}
+            />
           </div>
-
-          {buildType === 'docker' && (
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1">
-                Dockerfile Content
-              </label>
-              <textarea
-                value={dockerfileContent}
-                onChange={(e) => setDockerfileContent(e.target.value)}
-                placeholder={`FROM node:18
-WORKDIR /app
-COPY . .
-RUN npm install
-CMD ["npm", "start"]`}
-                className="w-full h-48 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 font-mono outline-none placeholder:text-zinc-500 focus:border-emerald-500"
+          {form.useDockerfile && (
+            <FormField label="Dockerfile path" hint="Relative to the repository root">
+              <Input
+                value={form.dockerfilePath}
+                onChange={(e) => set('dockerfilePath', e.target.value)}
+                placeholder="Dockerfile"
               />
-            </div>
-          )}
-
-          {buildType === 'docker_compose' && (
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1">
-                Docker Compose Content
-              </label>
-              <textarea
-                value={dockerComposeContent}
-                onChange={(e) => setDockerComposeContent(e.target.value)}
-                placeholder={`version: '3'
-services:
-  web:
-    build: .
-    ports:
-      - '80:80'
-  db:
-    image: postgres:15`}
-                className="w-full h-48 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 font-mono outline-none placeholder:text-zinc-500 focus:border-emerald-500"
-              />
-            </div>
+            </FormField>
           )}
         </div>
       )}
 
-      {/* Common Fields */}
-      {(deployMethod === 'quick' || deployMethod === 'github' || deployMethod === 'custom') && (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1">
-                Application Name
-              </label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="my-app"
-                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
-              />
-            </div>
-            {!(deployMethod === 'custom' && buildType === 'docker_compose') && (
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1">
-                  Port
-                </label>
-                <input
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(parseInt(e.target.value) || 80)}
-                  className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
-                />
-              </div>
-            )}
-          </div>
+      {source === 'dockerfile' && (
+        <FormField label="Dockerfile" hint="COPY has nothing to copy here; use a repository for that.">
+          <Textarea
+            rows={10}
+            value={form.dockerfile}
+            onChange={(e) => set('dockerfile', e.target.value)}
+            placeholder={'FROM nginx:alpine\nRUN echo "Hello" > /usr/share/nginx/html/index.html'}
+          />
+        </FormField>
+      )}
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">
-              Domain (optional)
-            </label>
-            <input
-              value={domain}
-              onChange={(e) => setDomain(e.target.value)}
-              placeholder="app.example.com"
-              className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
+      {source === 'compose' && (
+        <div className="space-y-4">
+          <FormField
+            label="Compose file"
+            hint="Use images rather than build. Variables of the application are available as ${NAME}."
+          >
+            <Textarea
+              rows={12}
+              value={form.compose}
+              onChange={(e) => set('compose', e.target.value)}
+              placeholder={"services:\n  web:\n    image: nginx:alpine\n    ports:\n      - '8080:80'"}
             />
-            <p className="text-xs text-zinc-500 mt-1">
-              Requests for this host will be proxied to this application.
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">
-              Deploy to Server
+          </FormField>
+          {admin ? (
+            <label className="flex items-start gap-2 text-xs text-zinc-400">
+              <input
+                type="checkbox"
+                checked={form.hostAccess}
+                onChange={(e) => set('hostAccess', e.target.checked)}
+                className="mt-0.5 accent-emerald-500"
+              />
+              <span>
+                <span className="font-medium text-zinc-200">Allow access to the server</span>
+                <br />
+                Needed for host folders, privileged containers, the host network or the Docker
+                socket. Whoever controls these containers can then control the server.
+              </span>
             </label>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              {initial?.compose_host_access
+                ? 'An admin allowed this file to access the server. If you change the file, an admin has to allow it again.'
+                : 'Host folders, privileged containers, the host network and the Docker socket need the permission of an admin.'}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <FormField label="Name">
+          <Input
+            value={form.name}
+            onChange={(e) => set('name', e.target.value)}
+            placeholder="my-app"
+          />
+        </FormField>
+        <FormField
+          label="Port"
+          hint={
+            source === 'compose'
+              ? "The host port your Compose file publishes, e.g. 8080 for '8080:80'"
+              : 'The port the app listens on inside its container (also passed as PORT)'
+          }
+        >
+          <Input
+            type="number"
+            min={1}
+            max={65535}
+            required
+            value={form.port}
+            onChange={(e) => set('port', e.target.value)}
+          />
+        </FormField>
+      </div>
+
+      <FormField label="Domain (optional)" hint="Requests for this host go to the application.">
+        <Input
+          value={form.domain}
+          onChange={(e) => set('domain', e.target.value)}
+          placeholder="app.example.com"
+        />
+      </FormField>
+
+      {!initial && source !== 'compose' && (
+        <div className="grid gap-4 md:grid-cols-2">
+          <FormField
+            label="Database"
+            hint="Starts next to the app. Its settings are added as DATABASE_URL, DB_HOST, DB_USER and so on."
+          >
             <select
-              value={serverId}
-              onChange={(e) => setServerId(e.target.value)}
-              className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              value={form.database}
+              onChange={(e) => set('database', e.target.value)}
+              className={SELECT_CLASS}
             >
-              <option value="">Default (first active server or local Docker)</option>
+              <option value="">None</option>
+              <option value="postgres">PostgreSQL</option>
+              <option value="mysql">MySQL</option>
+              <option value="mariadb">MariaDB</option>
+            </select>
+          </FormField>
+          {form.database && (
+            <FormField label="Database name (optional)">
+              <Input
+                value={form.databaseName}
+                onChange={(e) => set('databaseName', e.target.value)}
+                placeholder={form.name || 'app'}
+              />
+            </FormField>
+          )}
+        </div>
+      )}
+
+      {!initial && (
+        <FormField label="Environment variables (optional)" hint="One KEY=value per line">
+          <Textarea
+            rows={5}
+            value={form.env}
+            onChange={(e) => set('env', e.target.value)}
+            placeholder="NODE_ENV=production"
+          />
+        </FormField>
+      )}
+
+      <details className="rounded-lg border border-zinc-800 p-4" open={!!preset && !!form.volumes}>
+        <summary className="cursor-pointer text-sm font-medium text-zinc-300">Advanced</summary>
+        <div className="mt-4 space-y-4">
+          {source !== 'compose' && (
+            <FormField
+              label="Volumes"
+              hint="One name:/path/in/container per line. Only data in volumes survives a deployment. Apps with volumes are briefly offline while deploying."
+            >
+              <Textarea
+                rows={2}
+                value={form.volumes}
+                onChange={(e) => set('volumes', e.target.value)}
+                placeholder="data:/var/lib/app"
+              />
+            </FormField>
+          )}
+          <FormField label="Server">
+            <select
+              value={form.serverId}
+              onChange={(e) => set('serverId', e.target.value)}
+              className={SELECT_CLASS}
+            >
+              <option value="">Default (first active server, or local Docker)</option>
               {servers.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} {s.address ? `(${s.address})` : ''}
+                  {s.name} ({s.address})
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1">
-                Health check path (optional)
-              </label>
-              <input
-                value={healthPath}
-                onChange={(e) => setHealthPath(e.target.value)}
-                placeholder="health"
-                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-emerald-500"
-              />
-              <p className="text-xs text-zinc-500 mt-1">
-                Used for blue-green deploy; default is &quot;health&quot;.
-              </p>
+          </FormField>
+          {source !== 'compose' && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <FormField
+                label="Health check path"
+                hint="A new version gets traffic only after this URL answers successfully."
+              >
+                <Input
+                  value={form.healthPath}
+                  onChange={(e) => set('healthPath', e.target.value)}
+                  placeholder="/health"
+                />
+              </FormField>
+              <FormField label="Health check timeout (seconds)">
+                <Input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={form.healthTimeout}
+                  onChange={(e) => set('healthTimeout', e.target.value)}
+                />
+              </FormField>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1">
-                Health check timeout (seconds)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={60}
-                value={healthTimeoutSecs}
-                onChange={(e) => setHealthTimeoutSecs(Math.max(1, parseInt(e.target.value) || 5))}
-                className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
+          )}
+        </div>
+      </details>
 
-          <div className="flex justify-end pt-2">
-            <button
-              type="submit"
-              disabled={saving || formDisabled}
-              className="inline-flex items-center rounded-md bg-emerald-500 px-6 py-2 text-sm font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              {saving ? 'Creating...' : initial?.id ? 'Save' : 'Create Application'}
-            </button>
-          </div>
-        </>
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-400"
+        >
+          {error}
+        </div>
       )}
+      <div className="flex justify-end">
+        <Button type="submit" disabled={saving || disabled}>
+          {saving ? 'Saving…' : initial ? 'Save' : 'Create application'}
+        </Button>
+      </div>
     </form>
   )
 }

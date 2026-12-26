@@ -4,20 +4,16 @@ export type Project = {
   description?: string | null
 }
 
-export type Environment = {
+export type Application = {
   id: string
   project_id: string
   name: string
-  is_production: boolean
-}
-
-export type Application = {
-  id: string
-  environment_id: string
-  name: string
   domain?: string | null
   image: string
+  /** Port the app listens on inside its container (Compose: published host port). */
   port: number
+  /** Host ports of the two blue-green slots. */
+  port_primary: number
   port_staging: number
   live_slot: string
   status: string
@@ -33,6 +29,38 @@ export type Application = {
   live_deployment_id?: string | null
   health_path?: string | null
   health_timeout_secs?: number | null
+  /** One `name:/path/in/container` per line. */
+  volumes?: string | null
+  /** Managed database next to the app: postgres, mysql or mariadb. */
+  database_kind?: string | null
+  /** An admin allowed the Compose file to reach outside its containers. */
+  compose_host_access?: boolean
+  /** Create a preview for every pull request on GitHub. */
+  preview_pull_requests: boolean
+}
+
+/** Body for creating (POST) and changing (PUT) an application. On change, null clears a setting. */
+export type ApplicationPayload = {
+  name: string
+  image: string
+  port: number
+  build_type: Application['build_type']
+  domain: string | null
+  repo_url: string | null
+  repo_branch: string | null
+  dockerfile_path: string | null
+  dockerfile_content: string | null
+  docker_compose_content: string | null
+  server_id: string | null
+  health_path: string | null
+  health_timeout_secs: number | null
+  volumes: string | null
+  /** Only admins can turn this on. */
+  compose_host_access?: boolean
+  /** The rest only applies when creating. */
+  env?: Record<string, string>
+  db_preset_id?: string | null
+  db_name?: string | null
 }
 
 export type Deployment = {
@@ -45,6 +73,22 @@ export type Deployment = {
   finished_at?: string | null
 }
 
+export type Preview = {
+  id: string
+  application_id: string
+  branch: string
+  /** Host name, without protocol and port */
+  url: string
+  status: 'pending' | 'building' | 'running' | 'failed'
+  expires_at: string | null
+  created_at: string
+  /** Not set while no container is running. After a failed build, the previous one may still be. */
+  host_port: number | null
+  logs: string | null
+  /** Number of the GitHub pull request that created it */
+  pull_request: number | null
+}
+
 export type ScheduledJob = {
   id: string
   application_id: string
@@ -53,6 +97,45 @@ export type ScheduledJob = {
   enabled: number
   last_run_at?: string | null
   created_at: string
+}
+
+export type Backup = {
+  id: string
+  application_id: string
+  kind: 'manual' | 'scheduled' | 'before_restore'
+  status: 'running' | 'success' | 'failed'
+  error: string | null
+  size: number
+  created_at: string
+  finished_at: string | null
+  /** Of the last restore of this backup */
+  restore_status: 'running' | 'success' | 'failed' | null
+  restore_error: string | null
+  restored_at: string | null
+  /** Of the copy in the backup storage */
+  remote_status: 'uploading' | 'stored' | 'failed' | null
+  remote_error: string | null
+  /** On this server */
+  files: { name: string; size: number }[]
+}
+
+export type BackupOverview = {
+  schedule: string | null
+  keep: number
+  /** Why backups are not possible now */
+  problem: string | null
+  /** Whether backups are also copied to the backup storage */
+  storage: boolean
+  backups: Backup[]
+}
+
+export type BackupStorage = {
+  configured: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  access_key: string
 }
 
 export type DashboardDeployment = {
@@ -68,7 +151,6 @@ export type DashboardDeployment = {
 
 export type DashboardSummary = {
   project_count: number
-  environment_count: number
   application_count: number
   running_app_count: number
   deployment_count: number
@@ -79,7 +161,6 @@ export type ProxyApp = {
   id: string
   name: string
   project_name: string
-  environment_name: string
   domain?: string | null
   port: number
   status: string
@@ -91,7 +172,6 @@ export type Server = {
   address: string
   ssh_user?: string | null
   ssh_key_path?: string | null
-  ssh_key_content?: string | null
   is_active: boolean
   created_at: string
 }
@@ -162,8 +242,6 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (res.status === 401) {
     api401Handler?.()
-    const text = await res.text()
-    throw new Error(text || 'Unauthorized')
   }
   if (!res.ok) {
     const contentType = res.headers.get('content-type')
@@ -212,10 +290,10 @@ export function isAdmin(user: AuthUser | null): boolean {
   return user?.role === 'admin'
 }
 
-/** Can open server terminal: admin/member by role, or has "terminal" permission. */
+/** Can open server terminal: admins, and users with the "terminal" permission. */
 export function canUseTerminal(user: AuthUser | null): boolean {
   if (!user) return false
-  if (user.role === 'admin' || user.role === 'member') return true
+  if (isAdmin(user)) return true
   return (user.permissions ?? []).includes(PERMISSION_KEYS.terminal)
 }
 
@@ -247,7 +325,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   terminal: 'Terminal access',
   manage_servers: 'Manage servers',
   deploy: 'Trigger deployments',
-  manage_projects: 'Manage projects & environments',
+  manage_projects: 'Manage projects',
   manage_members: 'Manage project members',
 }
 
@@ -255,7 +333,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   terminal: 'Open server shell (local or SSH)',
   manage_servers: 'Add, edit, and remove servers',
   deploy: 'Trigger app deployments',
-  manage_projects: 'Create and edit projects and environments',
+  manage_projects: 'Create and edit projects',
   manage_members: 'Add and remove project members',
 }
 
@@ -383,6 +461,18 @@ export async function removeProjectMember(
   })
 }
 
+export type CertificateInfo = {
+  domain: string
+  /** null while there is no certificate */
+  expires_at: string | null
+  /** Requested and renewed by LightPup */
+  automatic: boolean
+  /** Why the last request failed */
+  error: string | null
+}
+
+export type Certificates = { https: boolean; certificates: CertificateInfo[] }
+
 export type EnvVarItem = { key: string; value: string }
 
 export async function listProjectEnv(projectId: string): Promise<EnvVarItem[]> {
@@ -404,10 +494,6 @@ export async function deleteProjectEnv(projectId: string, key: string): Promise<
   await api(`/api/projects/${projectId}/env/${encodeURIComponent(key)}`, {
     method: 'DELETE',
   })
-}
-
-export async function getEnvironment(environmentId: string): Promise<Environment> {
-  return api<Environment>(`/api/environments/${encodeURIComponent(environmentId)}`)
 }
 
 export async function listApplicationEnv(applicationId: string): Promise<EnvVarItem[]> {
@@ -434,7 +520,30 @@ export async function deleteApplicationEnv(
   })
 }
 
+/** Variables that only previews of the application get. */
+export async function listPreviewEnv(applicationId: string): Promise<EnvVarItem[]> {
+  return api<EnvVarItem[]>(`/api/applications/${applicationId}/preview-env`)
+}
+
+export async function setPreviewEnv(
+  applicationId: string,
+  key: string,
+  value: string
+): Promise<EnvVarItem> {
+  return api<EnvVarItem>(`/api/applications/${applicationId}/preview-env`, {
+    method: 'POST',
+    body: JSON.stringify({ key: key.trim(), value }),
+  })
+}
+
+export async function deletePreviewEnv(applicationId: string, key: string): Promise<void> {
+  await api(`/api/applications/${applicationId}/preview-env/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  })
+}
+
 export type CreateInviteResponse = {
+  /** Built from the server's configured URL; prefer inviteUrl(token). */
   invite_link: string
   token: string
   username: string
@@ -457,6 +566,11 @@ export async function createInvite(params: {
       expires_in_days: params.expires_in_days ?? 7,
     }),
   })
+}
+
+/** Invite link on the address this page was opened with. */
+export function inviteUrl(token: string): string {
+  return `${window.location.origin}${import.meta.env.BASE_URL}invite?token=${encodeURIComponent(token)}`
 }
 
 export type InviteInfo = { username: string; role: string; valid: boolean }
@@ -500,6 +614,11 @@ export async function getOnboardingStatus(): Promise<OnboardingStatus> {
   return api('/api/onboarding')
 }
 
+export function appStatusToBadgeVariant(status: string) {
+  return status === 'running' ? ('success' as const) : ('muted' as const)
+}
+
+/** For deployments; applications use appStatusToBadgeVariant. */
 export function statusToBadgeVariant(status: string) {
   if (status === 'success') return 'success' as const
   if (status === 'failed') return 'danger' as const

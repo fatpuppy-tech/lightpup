@@ -1,27 +1,26 @@
-//! Servers (nodes) CRUD.
+//! Servers: records, maintenance commands, and a shell in the browser.
+
+use std::process::Stdio;
 
 use crate::api::auth::CurrentUser;
-use crate::api::permissions::{require_can_manage_servers, require_can_use_terminal};
-use crate::api::error::{self, error_response, validate_name};
-use crate::api::types::{
-    CreateServerRequest, RunServerCommandRequest, RunServerCommandResponse,
-    UpdateServerRequest,
-};
-use crate::AppState;
+use crate::api::permissions::{require_manage_servers, require_terminal};
+use crate::api::validate::{invalid, non_empty, valid_name, NAME_MAX_LEN};
 use crate::db::Node;
-use std::os::unix::fs::PermissionsExt;
+use crate::ssh::{is_remote, shell_quote, SshTarget};
+use crate::{AppResult, AppState, Error};
+use axum::extract::ws::{Message, WebSocket};
 use axum::{
     extract::{Path, State, WebSocketUpgrade},
-    response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    response::Response,
+    routing::{get, post},
     Json, Router,
 };
-use axum::extract::ws::Message;
-use std::process::{Command as StdCommand, Stdio};
+use pty_process::Size;
+use serde::Deserialize;
+use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use uuid::Uuid;
-use pty_process::Size;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -30,499 +29,251 @@ pub fn routes() -> Router<AppState> {
             "/api/servers/:id",
             get(get_server).put(update_server).delete(delete_server),
         )
-        .route("/api/servers/:id/commands", post(run_server_command))
-        .route("/api/servers/:id/terminal/ws", get(server_terminal_ws))
+        .route("/api/servers/:id/commands", post(run_command))
+        .route("/api/servers/:id/terminal/ws", get(terminal))
 }
 
-async fn list_servers(State(state): State<AppState>) -> Response {
-    match state.db.get_nodes().await {
-        Ok(nodes) => Json(nodes).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+/// For create and update. On update, absent fields keep their value and empty ones are cleared.
+#[derive(Deserialize)]
+struct ServerRequest {
+    name: Option<String>,
+    address: Option<String>,
+    is_active: Option<bool>,
+    ssh_user: Option<String>,
+    ssh_key_path: Option<String>,
+    ssh_key_content: Option<String>,
 }
 
-async fn create_server(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Json(payload): Json<CreateServerRequest>,
-) -> Response {
-    if let Err(resp) = require_can_manage_servers(&state, &current_user).await {
-        return resp;
+fn apply(server: &mut Node, payload: ServerRequest) -> AppResult<()> {
+    if let Some(name) = payload.name {
+        server.name = valid_name(&name, NAME_MAX_LEN)?.to_string();
     }
-    if let Err(msg) = validate_name(&payload.name, error::NAME_MAX_LEN) {
-        return error::bad_request("Invalid server name", Some(msg)).into_response();
+    if let Some(address) = payload.address {
+        server.address = address.trim().to_string();
     }
-    if payload.address.trim().is_empty() {
-        return error::bad_request("Address is required", None::<&str>).into_response();
+    if let Some(active) = payload.is_active {
+        server.is_active = active;
     }
-    if payload.address.len() > 512 {
-        return error::bad_request("Address is too long", Some("Address must be at most 512 characters")).into_response();
+    for (target, value) in [
+        (&mut server.ssh_user, payload.ssh_user),
+        (&mut server.ssh_key_path, payload.ssh_key_path),
+        (&mut server.ssh_key_content, payload.ssh_key_content),
+    ] {
+        if value.is_some() {
+            *target = non_empty(value);
+        }
     }
-    let id = Uuid::new_v4().to_string();
-    let is_active = payload.is_active.unwrap_or(true);
-    if let Err(e) = state.db.create_node(
-        &id,
-        payload.name.trim(),
-        payload.address.trim(),
-        payload.ssh_user.as_deref(),
-        payload.ssh_key_path.as_deref(),
-        payload.ssh_key_content.as_deref(),
-        is_active,
-    )
-    .await
-    {
-        return error_response(&e).into_response();
+    if server.name.is_empty() {
+        return invalid("Name is required");
     }
-    match state.db.get_node(&id).await {
-        Ok(node) => Json(node).into_response(),
-        Err(e) => error_response(&e).into_response(),
+    if server.address.is_empty() || server.address.len() > 512 {
+        return invalid("Address must be 1–512 characters");
     }
+    Ok(())
+}
+
+async fn list_servers(State(state): State<AppState>) -> AppResult<Json<Vec<Node>>> {
+    Ok(Json(state.db.get_nodes().await?))
 }
 
 async fn get_server(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Response {
-    match state.db.get_node(&id).await {
-        Ok(node) => Json(node).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Node>> {
+    Ok(Json(state.db.get_node(&id).await?))
+}
+
+async fn create_server(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(payload): Json<ServerRequest>,
+) -> AppResult<Json<Node>> {
+    require_manage_servers(&state, &user).await?;
+    let mut server = Node {
+        id: Uuid::new_v4().to_string(),
+        is_active: true,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+    apply(&mut server, payload)?;
+    state.db.create_node(&server).await?;
+    Ok(Json(server))
 }
 
 async fn update_server(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-    Json(payload): Json<UpdateServerRequest>,
-) -> Response {
-    if let Err(resp) = require_can_manage_servers(&state, &current_user).await {
-        return resp;
-    }
-    if let Some(ref name) = payload.name {
-        if let Err(msg) = validate_name(name, error::NAME_MAX_LEN) {
-            return error::bad_request("Invalid server name", Some(msg)).into_response();
-        }
-    }
-    if payload.address.as_ref().map(|s| s.trim().is_empty()).unwrap_or(false) {
-        return error::bad_request("Address cannot be empty", None::<&str>).into_response();
-    }
-    if payload.address.as_ref().map(|s| s.len() > 512).unwrap_or(false) {
-        return error::bad_request("Address is too long", Some("Address must be at most 512 characters")).into_response();
-    }
-    if let Err(e) = state.db.update_node(
-        &id,
-        payload.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-        payload.address.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).as_deref(),
-        payload.ssh_user.as_deref(),
-        payload.ssh_key_path.as_deref(),
-        payload.ssh_key_content.as_deref(),
-        payload.is_active,
-    )
-    .await
-    {
-        return error_response(&e).into_response();
-    }
-    match state.db.get_node(&id).await {
-        Ok(node) => Json(node).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    Json(payload): Json<ServerRequest>,
+) -> AppResult<Json<Node>> {
+    require_manage_servers(&state, &user).await?;
+    let mut server = state.db.get_node(&id).await?;
+    apply(&mut server, payload)?;
+    state.db.update_node(&server).await?;
+    Ok(Json(server))
 }
 
 async fn delete_server(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_manage_servers(&state, &current_user).await {
-        return resp;
-    }
-    match state.db.delete_node(&id).await {
-        Ok(_) => Json(serde_json::json!({ "deleted": true })).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Value>> {
+    require_manage_servers(&state, &user).await?;
+    state.db.delete_node(&id).await?;
+    Ok(Json(json!({ "deleted": true })))
 }
 
-fn is_local_server(addr: &str, ssh_user: Option<&str>) -> bool {
-    let addr = addr.trim();
-    let is_localhost = addr.eq_ignore_ascii_case("localhost") || addr == "127.0.0.1";
-    let is_ssh_remote = ssh_user.is_some() || addr.starts_with("ssh ") || addr.contains('@');
-    is_localhost || !is_ssh_remote
+// ---- Maintenance commands ----
+
+#[derive(Deserialize)]
+struct CommandRequest {
+    /// One of the actions in [`action_command`].
+    action: String,
+    /// Used for this request only; never logged or stored.
+    sudo_password: Option<String>,
 }
 
-/// Predefined commands: apt_update, apt_upgrade, apt_list_upgradable, docker_prune
-fn command_for_action(action: &str) -> Option<&'static str> {
-    match action {
-        "apt_update" => Some("sudo apt-get update"),
-        "apt_upgrade" => Some("sudo apt-get upgrade -y"),
-        "apt_list_upgradable" => Some("sudo apt list --upgradable 2>&1"),
-        "docker_prune" => Some("docker system prune -f"),
-        _ => None,
-    }
-}
-
-async fn run_server_command(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(id): Path<String>,
-    Json(payload): Json<RunServerCommandRequest>,
-) -> Response {
-    if let Err(resp) = require_can_manage_servers(&state, &current_user).await {
-        return resp;
-    }
-    let cmd = match command_for_action(payload.action.trim()) {
-        Some(c) => c,
-        None => {
-            return error::bad_request(
-                "Invalid action",
-                Some("Action must be one of: apt_update, apt_upgrade, apt_list_upgradable, docker_prune"),
+/// Returns the shell command and whether it needs root.
+fn action_command(action: &str) -> AppResult<(&'static str, bool)> {
+    Ok(match action {
+        "apt_update" => ("apt-get update", true),
+        "apt_upgrade" => ("DEBIAN_FRONTEND=noninteractive apt-get upgrade -y", true),
+        "apt_list_upgradable" => ("apt list --upgradable", false),
+        "docker_prune" => ("docker system prune -f", false),
+        _ => {
+            return invalid(
+                "Action must be apt_update, apt_upgrade, apt_list_upgradable or docker_prune",
             )
-            .into_response();
         }
-    };
-    let node = match state.db.get_node(&id).await {
-        Ok(n) => n,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    let sudo_password = payload.sudo_password;
-    let result = tokio::task::spawn_blocking(move || {
-        run_command_on_node(&node, cmd, sudo_password.as_deref())
     })
-    .await;
-    match result {
-        Ok(Ok(resp)) => Json(resp).into_response(),
-        Ok(Err(e)) => error_response(&e).into_response(),
-        Err(e) => error_response(&crate::Error::Internal(e.to_string())).into_response(),
-    }
 }
 
-fn run_command_on_node(
-    node: &Node,
-    cmd: &str,
-    sudo_password: Option<&str>,
-) -> Result<RunServerCommandResponse, crate::Error> {
-    use std::io::Write;
-    let use_local = is_local_server(node.address.trim(), node.ssh_user.as_deref());
-    if use_local {
-        let (run_cmd, stdin_content) = if cmd.starts_with("sudo ") && sudo_password.is_some() {
-            let rest = &cmd[5..];
-            let escaped = rest.replace('\'', "'\"'\"'");
-            let run_cmd = format!("sudo -S sh -c '{}'", escaped);
-            let pw = sudo_password.unwrap_or("");
-            let stdin_content = format!("{}\n", pw);
-            (run_cmd, Some(stdin_content))
-        } else {
-            (cmd.to_string(), None)
-        };
+async fn run_command(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<CommandRequest>,
+) -> AppResult<Json<Value>> {
+    require_manage_servers(&state, &user).await?;
+    let (command, needs_root) = action_command(payload.action.trim())?;
+    let server = state.db.get_node(&id).await?;
+    let password = payload
+        .sudo_password
+        .filter(|p| needs_root && !p.is_empty());
+    let script = match (needs_root, &password) {
+        (false, _) => command.to_string(),
+        (true, Some(_)) => format!("sudo -S -p '' sh -c {}", shell_quote(command)),
+        // Without a password, fail with a clear message instead of waiting for one.
+        (true, None) => format!("sudo -n sh -c {}", shell_quote(command)),
+    };
 
-        let output = if let Some(stdin_str) = stdin_content {
-            let mut child = StdCommand::new("sh")
-                .args(["-c", &run_cmd])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| crate::Error::Internal(format!("Failed to run command: {}", e)))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(stdin_str.as_bytes());
-                let _ = stdin.flush();
-            }
-            child
-                .wait_with_output()
-                .map_err(|e| crate::Error::Internal(format!("Failed to run command: {}", e)))?
-        } else {
-            StdCommand::new("sh")
-                .args(["-c", &run_cmd])
-                .output()
-                .map_err(|e| crate::Error::Internal(format!("Failed to run command: {}", e)))?
-        };
-        let out = String::from_utf8_lossy(&output.stdout).to_string();
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
-        let combined = if err.is_empty() {
-            out
-        } else {
-            format!("{}\n{}", out, err)
-        };
-        Ok(RunServerCommandResponse {
-            output: combined,
-            exit_code: output.status.code().unwrap_or(-1),
-        })
-    } else {
-        let addr = node.address.trim();
-        let host = addr.strip_prefix("ssh ").unwrap_or(addr).trim();
-        let ssh_target = node
-            .ssh_user
-            .as_deref()
-            .map(|u| format!("{}@{}", u, host))
-            .unwrap_or_else(|| host.to_string());
-
-        let (remote_cmd, stdin_content) = if cmd.starts_with("sudo ") && sudo_password.is_some() {
-            let rest = &cmd[5..];
-            let escaped = rest.replace('\'', "'\"'\"'");
-            let run_cmd = format!("sudo -S sh -c '{}'", escaped);
-            let pw = sudo_password.unwrap_or("");
-            let stdin_content = format!("{}\n", pw);
-            (run_cmd, Some(stdin_content))
-        } else {
-            (cmd.to_string(), None)
-        };
-
-        let (key_path, temp_key_path) = match (node.ssh_key_path.as_deref(), node.ssh_key_content.as_deref()) {
-            (Some(p), _) if !p.is_empty() => (Some(p.to_string()), None),
-            (_, Some(c)) if !c.is_empty() => {
-                let mut path = std::env::temp_dir();
-                path.push(format!("lightpup-ssh-{}.key", Uuid::new_v4()));
-                if let Ok(mut f) = std::fs::File::create(&path) {
-                    let _ = f.write_all(c.as_bytes());
-                    let _ = f.sync_all();
-                    drop(f);
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                    let p = path.to_string_lossy().to_string();
-                    (Some(p.clone()), Some(p))
-                } else {
-                    (None, None)
-                }
-            }
-            _ => (None, None),
-        };
-
-        let mut ssh_cmd = StdCommand::new("ssh");
-        ssh_cmd
-            .arg("-o")
-            .arg("StrictHostKeyChecking=no")
-            .arg("-o")
-            .arg("UserKnownHostsFile=/dev/null")
-            .arg("-o")
-            .arg("BatchMode=yes");
-        if let Some(ref k) = key_path {
-            ssh_cmd.arg("-i").arg(k);
+    // Kept until the command is done: it owns the temporary key file.
+    let ssh = is_remote(&server)
+        .then(|| SshTarget::new(&state, &server))
+        .transpose()?;
+    let mut command = match &ssh {
+        Some(ssh) => ssh.command(),
+        None => {
+            let mut sh = Command::new("sh");
+            sh.arg("-c");
+            sh
         }
-        ssh_cmd.arg(&ssh_target).arg(&remote_cmd);
-        ssh_cmd.stdin(if stdin_content.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        });
-        let mut child = ssh_cmd
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| crate::Error::Internal(format!("SSH failed: {}", e)))?;
-        if let Some(stdin_str) = stdin_content {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(stdin_str.as_bytes());
-                let _ = stdin.flush();
-            }
-        }
-        let output = child.wait_with_output();
-        if let Some(ref p) = temp_key_path {
-            let _ = std::fs::remove_file(p);
-        }
-        let output = output
-            .map_err(|e| crate::Error::Internal(format!("SSH failed: {}", e)))?;
-        let out = String::from_utf8_lossy(&output.stdout).to_string();
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
-        let combined = if err.is_empty() {
-            out
-        } else {
-            format!("{}\n{}", out, err)
-        };
-        Ok(RunServerCommandResponse {
-            output: combined,
-            exit_code: output.status.code().unwrap_or(-1),
-        })
+    };
+    let mut child = command
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    if let (Some(mut stdin), Some(password)) = (child.stdin.take(), password) {
+        // If sudo does not ask, it never reads this; the exit code tells whether it worked.
+        let _ = stdin.write_all(format!("{password}\n").as_bytes()).await;
     }
+    let output = child.wait_with_output().await?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(Json(json!({
+        "output": text,
+        "exit_code": output.status.code().unwrap_or(-1),
+    })))
 }
 
-async fn server_terminal_ws(
+// ---- Terminal ----
+
+async fn terminal(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_use_terminal(&state, &current_user).await {
-        return resp;
-    }
-    let node = match state.db.get_node(&id).await {
-        Ok(n) => n,
-        Err(e) => return error_response(&e).into_response(),
-    };
-
-    let use_local = is_local_server(node.address.trim(), node.ssh_user.as_deref());
-
-    ws.on_upgrade(move |socket| async move {
-        if use_local {
-            run_local_terminal(socket).await;
-        } else {
-            run_ssh_terminal(
-                socket,
-                node.address.trim(),
-                node.ssh_user.as_deref(),
-                node.ssh_key_path.as_deref(),
-            )
-            .await;
+) -> AppResult<Response> {
+    require_terminal(&state, &user).await?;
+    let server = state.db.get_node(&id).await?;
+    let ssh = is_remote(&server)
+        .then(|| SshTarget::new(&state, &server))
+        .transpose()?;
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        if let Err(e) = run_terminal(&mut socket, ssh).await {
+            let _ = socket.send(Message::Text(format!("\r\n{e}\r\n"))).await;
         }
-    })
+    }))
 }
 
-fn parse_resize(text: &str) -> Option<(u16, u16)> {
-    let v: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-    let ty = v.get("type")?.as_str()?;
-    if ty != "resize" {
-        return None;
+/// `{"type":"resize","rows":..,"cols":..}`; any other text is keyboard input.
+fn parse_resize(text: &str) -> Option<Size> {
+    #[derive(Deserialize)]
+    struct Resize {
+        r#type: String,
+        rows: u16,
+        cols: u16,
     }
-    let rows = v.get("rows")?.as_u64()? as u16;
-    let cols = v.get("cols")?.as_u64()? as u16;
-    if rows > 0 && cols > 0 {
-        Some((rows, cols))
-    } else {
-        None
-    }
+    let resize: Resize = serde_json::from_str(text).ok()?;
+    (resize.r#type == "resize" && resize.rows > 0 && resize.cols > 0)
+        .then(|| Size::new(resize.rows, resize.cols))
 }
 
-async fn run_local_terminal(mut socket: axum::extract::ws::WebSocket) {
-    let (mut pty, pts) = match pty_process::open() {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(format!("Failed to allocate PTY: {}", e)))
-                .await;
-            return;
-        }
+/// Connect the socket to a login shell, on this machine or through `ssh`.
+async fn run_terminal(socket: &mut WebSocket, ssh: Option<SshTarget>) -> AppResult<()> {
+    let failed = |e: pty_process::Error| Error::Failed(format!("Could not start the shell: {e}"));
+    let (mut pty, pts) = pty_process::open().map_err(failed)?;
+    pty.resize(Size::new(24, 80)).map_err(failed)?;
+    let command = match &ssh {
+        Some(ssh) => pty_process::Command::new("ssh").args(ssh.args(true)),
+        None => pty_process::Command::new("bash").args(["-l", "-i"]),
     };
-    if pty.resize(Size::new(24, 80)).is_err() {
-        // non-fatal, continue with default size
-    }
-    let mut child = match pty_process::Command::new("bash")
-        .args(["-l", "-i"])
+    let mut child = command
+        .env("TERM", "xterm-256color")
+        .kill_on_drop(true)
         .spawn(pts)
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(format!("Failed to start shell: {}", e)))
-                .await;
-            return;
-        }
-    };
-    // Keep pty unsplit so we can resize it when the client sends resize messages.
+        .map_err(failed)?;
+
     let mut buf = [0u8; 4096];
     loop {
         tokio::select! {
-            result = socket.recv() => {
-                match result {
-                    Some(Ok(Message::Text(text))) => {
-                        if let Some((rows, cols)) = parse_resize(&text) {
-                            let _ = pty.resize(Size::new(rows, cols));
-                        } else if pty.write_all(text.as_bytes()).await.is_err()
-                            || pty.flush().await.is_err()
-                        {
-                            break;
-                        }
+            message = socket.recv() => match message {
+                Some(Ok(Message::Text(text))) => match parse_resize(&text) {
+                    Some(size) => pty.resize(size).map_err(failed)?,
+                    None => pty.write_all(text.as_bytes()).await?,
+                },
+                None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            },
+            // Reading fails once the shell has exited.
+            read = pty.read(&mut buf) => match read {
+                Ok(n) if n > 0 => {
+                    // Binary, because a read may end in the middle of a UTF-8 character.
+                    let output = Message::Binary(buf[..n].to_vec());
+                    if socket.send(output).await.is_err() {
+                        break;
                     }
-                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                    _ => {}
                 }
-            }
-            result = pty.read(&mut buf) => {
-                match result {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let msg = String::from_utf8_lossy(&buf[..n]).to_string();
-                        if socket.send(Message::Text(msg)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
+                _ => break,
+            },
         }
     }
-
     let _ = child.kill().await;
-}
-
-async fn run_ssh_terminal(
-    mut socket: axum::extract::ws::WebSocket,
-    addr: &str,
-    ssh_user: Option<&str>,
-    ssh_key_path: Option<&str>,
-) {
-    let host = addr.strip_prefix("ssh ").unwrap_or(addr).trim();
-    let ssh_target = if let Some(user) = ssh_user {
-        format!("{}@{}", user, host)
-    } else {
-        host.to_string()
-    };
-    let ssh_key_path = ssh_key_path.map(String::from);
-
-    let mut cmd = tokio::process::Command::new("ssh");
-    if let Some(ref key_path) = ssh_key_path {
-        cmd.arg("-i").arg(key_path);
-    }
-    cmd.arg("-o")
-        .arg("StrictHostKeyChecking=no")
-        .arg("-o")
-        .arg("UserKnownHostsFile=/dev/null")
-        .arg("-t")
-        .arg("-t")
-        .arg(&ssh_target)
-        .arg("bash -l")
-        .arg("-i");
-
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-    cmd.stdin(Stdio::piped());
-
-    match cmd.spawn() {
-        Ok(mut child) => {
-            let mut child_stdout = child.stdout.take().unwrap();
-            let mut child_stderr = child.stderr.take().unwrap();
-            let mut child_stdin = child.stdin.take().unwrap();
-
-            let mut buf_out = [0u8; 1024];
-            let mut buf_err = [0u8; 1024];
-
-            loop {
-                tokio::select! {
-                    result = socket.recv() => {
-                        match result {
-                            Some(Ok(Message::Text(text))) => {
-                                // Ignore resize messages (SSH doesn't support window change from our pipe).
-                                if parse_resize(&text).is_none() {
-                                    let _ = child_stdin.write_all(text.as_bytes()).await;
-                                    let _ = child_stdin.flush().await;
-                                }
-                            }
-                            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                            _ => {}
-                        }
-                    }
-                    result = child_stdout.read(&mut buf_out) => {
-                        match result {
-                            Ok(0) | Err(_) => {}
-                            n => {
-                                let msg = String::from_utf8_lossy(&buf_out[..n.unwrap_or(0)]).to_string();
-                                let _ = socket.send(Message::Text(msg)).await;
-                            }
-                        }
-                    }
-                    result = child_stderr.read(&mut buf_err) => {
-                        match result {
-                            Ok(0) | Err(_) => {}
-                            n => {
-                                let msg = String::from_utf8_lossy(&buf_err[..n.unwrap_or(0)]).to_string();
-                                let _ = socket.send(Message::Text(msg)).await;
-                            }
-                        }
-                    }
-                }
-            }
-
-            let _ = child.kill().await;
-        }
-        Err(e) => {
-            let msg = format!("Failed to connect: {}", e);
-            let _ = socket.send(Message::Text(msg)).await;
-        }
-    }
+    Ok(())
 }

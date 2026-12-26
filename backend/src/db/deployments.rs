@@ -1,9 +1,8 @@
 use chrono::Utc;
-use sqlx::FromRow;
 
 use crate::{AppResult, Error};
 
-use super::{Database, Deployment};
+use super::{Database, Deployment, RecentDeployment};
 
 impl Database {
     pub async fn create_deployment(&self, id: &str, app_id: &str, version: &str) -> AppResult<()> {
@@ -16,8 +15,7 @@ impl Database {
         .bind(version)
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
@@ -27,24 +25,16 @@ impl Database {
         status: &str,
         logs: Option<&str>,
     ) -> AppResult<()> {
-        let now = Utc::now().to_rfc3339();
-        if let Some(logs) = logs {
-            sqlx::query("UPDATE deployments SET status = ?1, logs = ?2, finished_at = ?3 WHERE id = ?4")
-                .bind(status)
-                .bind(logs)
-                .bind(&now)
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(Error::from)?;
-        } else {
-            sqlx::query("UPDATE deployments SET status = ?1 WHERE id = ?2")
-                .bind(status)
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(Error::from)?;
-        }
+        let finished_at = matches!(status, "success" | "failed").then(|| Utc::now().to_rfc3339());
+        sqlx::query(
+            "UPDATE deployments SET status = ?1, logs = COALESCE(?2, logs), finished_at = ?3 WHERE id = ?4",
+        )
+        .bind(status)
+        .bind(logs)
+        .bind(finished_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -61,73 +51,64 @@ impl Database {
     ) -> AppResult<Vec<Deployment>> {
         let limit = limit.min(100);
         let rows = sqlx::query_as::<_, Deployment>(
-            "SELECT id, application_id, version, status, logs, started_at, finished_at FROM deployments WHERE application_id = ?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3",
+            "SELECT id, application_id, version, status, image, logs, started_at, finished_at FROM deployments WHERE application_id = ?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3",
         )
         .bind(app_id)
         .bind(limit as i32)
         .bind(offset as i32)
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
     pub async fn get_deployment(&self, id: &str) -> AppResult<Deployment> {
         sqlx::query_as::<_, Deployment>(
-            "SELECT id, application_id, version, status, logs, started_at, finished_at FROM deployments WHERE id = ?1",
+            "SELECT id, application_id, version, status, image, logs, started_at, finished_at FROM deployments WHERE id = ?1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
+        .await?
         .ok_or_else(|| Error::NotFound(format!("Deployment {} not found", id)))
     }
 
-    /// Recent deployments with app name/domain for dashboard.
-    pub async fn get_recent_deployments_with_app(
-        &self,
-        limit: u32,
-    ) -> AppResult<Vec<(Deployment, String, Option<String>)>> {
-        #[derive(FromRow)]
-        struct RecentDeploymentRow {
-            id: String,
-            application_id: String,
-            version: String,
-            status: String,
-            logs: Option<String>,
-            started_at: String,
-            finished_at: Option<String>,
-            application_name: String,
-            application_domain: Option<String>,
-        }
+    pub async fn set_deployment_image(&self, id: &str, image: &str) -> AppResult<()> {
+        sqlx::query("UPDATE deployments SET image = ?1 WHERE id = ?2")
+            .bind(image)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 
-        let rows = sqlx::query_as::<_, RecentDeploymentRow>(
-            "SELECT d.id, d.application_id, d.version, d.status, d.logs, d.started_at, d.finished_at, a.name AS application_name, a.domain AS application_domain \
-             FROM deployments d JOIN applications a ON d.application_id = a.id ORDER BY d.started_at DESC LIMIT ?1",
+    /// Deployments run inside this process, so none can still be active when it starts.
+    pub async fn fail_interrupted_deployments(&self) -> AppResult<u64> {
+        let result = sqlx::query(
+            "UPDATE deployments SET status = 'failed', finished_at = ?1, \
+             logs = COALESCE(logs, '') || char(10) || 'Interrupted: LightPup was restarted.' \
+             WHERE status IN ('pending', 'running')",
         )
-        .bind(limit as i32)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
 
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    Deployment {
-                        id: r.id,
-                        application_id: r.application_id,
-                        version: r.version,
-                        status: r.status,
-                        logs: r.logs,
-                        started_at: r.started_at,
-                        finished_at: r.finished_at,
-                    },
-                    r.application_name,
-                    r.application_domain,
-                )
-            })
-            .collect())
+    /// Newest deployments, limited to `project_ids` (`None` means all projects).
+    pub async fn get_recent_deployments(
+        &self,
+        project_ids: Option<&[String]>,
+        limit: u32,
+    ) -> AppResult<Vec<RecentDeployment>> {
+        Ok(sqlx::query_as(
+            "SELECT d.id, d.application_id, a.name AS application_name, a.domain AS application_domain, \
+                    d.version, d.status, d.started_at, d.finished_at \
+             FROM deployments d JOIN applications a ON d.application_id = a.id \
+             WHERE ?1 IS NULL OR a.project_id IN (SELECT value FROM json_each(?1)) \
+             ORDER BY d.started_at DESC LIMIT ?2",
+        )
+        .bind(super::json_ids(project_ids))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
-

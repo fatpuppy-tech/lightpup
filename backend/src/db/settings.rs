@@ -1,4 +1,4 @@
-use crate::{AppResult, Error};
+use crate::AppResult;
 
 use super::Database;
 
@@ -8,8 +8,7 @@ impl Database {
             sqlx::query_scalar::<_, Option<String>>("SELECT value FROM settings WHERE key = ?1")
                 .bind(key)
                 .fetch_optional(&self.pool)
-                .await
-                .map_err(Error::from)?;
+                .await?;
         Ok(row.flatten())
     }
 
@@ -18,8 +17,7 @@ impl Database {
             .bind(key)
             .bind(value)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -27,9 +25,7 @@ impl Database {
         sqlx::query("DELETE FROM settings WHERE key = ?1")
             .bind(key)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 }
-

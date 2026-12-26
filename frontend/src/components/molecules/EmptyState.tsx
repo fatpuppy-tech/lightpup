@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { Card } from '../atoms/Card'
 
 const iconClass = 'mx-auto h-12 w-12 text-zinc-600'
@@ -84,22 +84,6 @@ const EmptyIcons = {
       />
     </svg>
   ),
-  environment: () => (
-    <svg
-      className={iconClass}
-      fill="none"
-      viewBox="0 0 24 24"
-      strokeWidth={1}
-      stroke="currentColor"
-      aria-hidden
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"
-      />
-    </svg>
-  ),
 } as const
 
 export type EmptyStateVariant = keyof typeof EmptyIcons
@@ -112,7 +96,7 @@ export type EmptyStateProps = {
   /** Optional primary action (button or link) */
   action?: ReactNode
   /** Icon variant for context (project, server, app, deployment) or custom node */
-  icon?: EmptyStateVariant | ReactNode
+  icon?: EmptyStateVariant | ReactElement
   /** Optional extra class on the wrapper */
   className?: string
 }

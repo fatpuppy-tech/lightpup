@@ -7,7 +7,7 @@ import type { Application } from '../lib/api'
 import { api } from '../lib/api'
 
 export function EditApplicationPage() {
-  const { envId, appId } = useParams()
+  const { appId } = useParams()
   const navigate = useNavigate()
   const [app, setApp] = useState<Application | null>(null)
 
@@ -16,7 +16,7 @@ export function EditApplicationPage() {
     api<Application>(`/api/applications/${appId}`).then(setApp)
   }, [appId])
 
-  if (!envId || !appId || !app) return null
+  if (!appId || !app) return null
 
   return (
     <div className="flex-1 min-h-screen bg-zinc-950 flex flex-col">

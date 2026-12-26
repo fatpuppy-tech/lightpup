@@ -1,50 +1,59 @@
-//! Dashboard summary API.
+//! Overviews: the dashboard, proxied applications, and the instance itself.
 
-use crate::api::error::error_response;
-use crate::api::types::{DashboardDeployment, DashboardResponse};
-use crate::AppState;
-use axum::{
-    extract::State,
-    response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
-};
+use crate::api::auth::CurrentUser;
+use crate::api::permissions::visible_project_ids;
+use crate::db::{DashboardCounts, ProxyApp, RecentDeployment};
+use crate::{AppResult, AppState};
+use axum::{extract::State, routing::get, Json, Router};
+use serde::Serialize;
+use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/dashboard", get(dashboard))
+    Router::new()
+        .route("/api/dashboard", get(dashboard))
+        .route("/api/proxy/apps", get(proxy_apps))
+        .route("/api/instance", get(instance))
+        .route("/api/onboarding", get(onboarding))
 }
 
-async fn dashboard(State(state): State<AppState>) -> Response {
-    let (project_count, environment_count, application_count, running_app_count, deployment_count) =
-        match state.db.get_dashboard_counts().await {
-            Ok(c) => c,
-            Err(e) => return error_response(&e).into_response(),
-        };
+#[derive(Serialize)]
+struct Dashboard {
+    #[serde(flatten)]
+    counts: DashboardCounts,
+    recent_deployments: Vec<RecentDeployment>,
+}
 
-    let recent = match state.db.get_recent_deployments_with_app(10).await {
-        Ok(pairs) => pairs
-            .into_iter()
-            .map(|(d, app_name, app_domain)| DashboardDeployment {
-                id: d.id,
-                application_id: d.application_id,
-                application_name: app_name,
-                application_domain: app_domain,
-                version: d.version,
-                status: d.status,
-                started_at: d.started_at,
-                finished_at: d.finished_at,
-            })
-            .collect(),
-        Err(e) => return error_response(&e).into_response(),
-    };
+async fn dashboard(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Dashboard>> {
+    let visible = visible_project_ids(&state, &user).await?;
+    let visible = visible.as_deref();
+    Ok(Json(Dashboard {
+        counts: state.db.get_dashboard_counts(visible).await?,
+        recent_deployments: state.db.get_recent_deployments(visible, 10).await?,
+    }))
+}
 
-    let payload = DashboardResponse {
-        project_count,
-        environment_count,
-        application_count,
-        running_app_count,
-        deployment_count,
-        recent_deployments: recent,
-    };
-    Json(payload).into_response()
+async fn proxy_apps(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<ProxyApp>>> {
+    let visible = visible_project_ids(&state, &user).await?;
+    Ok(Json(state.db.get_proxy_apps(visible.as_deref()).await?))
+}
+
+async fn instance(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "docker_available": state.docker.is_some(),
+        "data_dir": state.config.data_dir.display().to_string(),
+    }))
+}
+
+async fn onboarding(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let server_count = state.db.get_nodes().await?.len();
+    let project_count = state.db.get_projects().await?.len();
+    Ok(Json(json!({
+        "needs_onboarding": server_count == 0 && project_count == 0,
+        "server_count": server_count,
+        "project_count": project_count,
+    })))
 }

@@ -1,16 +1,14 @@
 use chrono::Utc;
 
-use crate::{AppResult, Error};
+use crate::AppResult;
 
-use super::rows::UserRow;
 use super::{Database, User};
 
 impl Database {
     pub async fn count_users(&self) -> AppResult<i64> {
         let n = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
             .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(n)
     }
 
@@ -18,8 +16,7 @@ impl Database {
         let n = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE role = ?1")
             .bind(role)
             .fetch_one(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(n)
     }
 
@@ -40,31 +37,28 @@ impl Database {
         .bind(role)
         .bind(&now)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
     pub async fn get_user_by_username(&self, username: &str) -> AppResult<Option<User>> {
-        let row = sqlx::query_as::<_, UserRow>(
+        let row = sqlx::query_as::<_, User>(
             "SELECT id, username, password_hash, totp_secret, role, created_at FROM users WHERE username = ?1",
         )
         .bind(username)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(row.map(User::from))
+        .await?;
+        Ok(row)
     }
 
     pub async fn get_user_by_id(&self, id: &str) -> AppResult<Option<User>> {
-        let row = sqlx::query_as::<_, UserRow>(
+        let row = sqlx::query_as::<_, User>(
             "SELECT id, username, password_hash, totp_secret, role, created_at FROM users WHERE id = ?1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(row.map(User::from))
+        .await?;
+        Ok(row)
     }
 
     pub async fn set_user_totp(&self, user_id: &str, totp_secret: Option<&str>) -> AppResult<()> {
@@ -72,8 +66,7 @@ impl Database {
             .bind(totp_secret)
             .bind(user_id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -82,8 +75,7 @@ impl Database {
             .bind(password_hash)
             .bind(user_id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -92,6 +84,10 @@ impl Database {
         let expires_at = now + chrono::Duration::days(30);
         let now_s = now.to_rfc3339();
         let expires_s = expires_at.to_rfc3339();
+        sqlx::query("DELETE FROM sessions WHERE expires_at < ?1")
+            .bind(&now_s)
+            .execute(&self.pool)
+            .await?;
         sqlx::query(
             "INSERT INTO sessions (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         )
@@ -101,35 +97,37 @@ impl Database {
         .bind(&expires_s)
         .bind(&now_s)
         .execute(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(())
     }
 
-    pub async fn get_session_user_id(&self, token: &str) -> AppResult<Option<String>> {
-        let now = Utc::now().to_rfc3339();
-        // Clean expired sessions
-        let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < ?1")
-            .bind(&now)
-            .execute(&self.pool)
-            .await;
-        let row = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT user_id FROM sessions WHERE token = ?1 AND expires_at > ?2",
+    /// The user a valid session token belongs to.
+    pub async fn get_session_user(&self, token: &str) -> AppResult<Option<User>> {
+        Ok(sqlx::query_as(
+            "SELECT u.* FROM users u JOIN sessions s ON s.user_id = u.id \
+             WHERE s.token = ?1 AND s.expires_at > ?2",
         )
         .bind(token)
-        .bind(&now)
+        .bind(Utc::now().to_rfc3339())
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(row.flatten())
+        .await?)
+    }
+
+    /// End all sessions of a user except the one with this token.
+    pub async fn delete_other_sessions(&self, user_id: &str, token: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = ?1 AND token <> ?2")
+            .bind(user_id)
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn delete_session_by_token(&self, token: &str) -> AppResult<()> {
         sqlx::query("DELETE FROM sessions WHERE token = ?1")
             .bind(token)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -147,8 +145,7 @@ impl Database {
             .bind(user_id)
             .bind(&expires_s)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -160,8 +157,7 @@ impl Database {
         .bind(token)
         .bind(&now)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(row.flatten())
     }
 
@@ -169,19 +165,17 @@ impl Database {
         sqlx::query("DELETE FROM pending_2fa WHERE token = ?1")
             .bind(token)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
     pub async fn list_users(&self) -> AppResult<Vec<User>> {
-        let rows = sqlx::query_as::<_, UserRow>(
+        let rows = sqlx::query_as::<_, User>(
             "SELECT id, username, password_hash, totp_secret, role, created_at FROM users ORDER BY username",
         )
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
-        Ok(rows.into_iter().map(User::from).collect())
+        .await?;
+        Ok(rows)
     }
 
     pub async fn update_user_role(&self, user_id: &str, role: &str) -> AppResult<()> {
@@ -189,9 +183,7 @@ impl Database {
             .bind(role)
             .bind(user_id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 }
-

@@ -18,8 +18,7 @@ impl Database {
             .bind(description)
             .bind(&now)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 
@@ -28,8 +27,7 @@ impl Database {
             "SELECT id, name, description, created_at, updated_at FROM projects ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
-        .await
-        .map_err(Error::from)?;
+        .await?;
         Ok(rows)
     }
 
@@ -39,8 +37,7 @@ impl Database {
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::from)?
+        .await?
         .ok_or_else(|| Error::NotFound(format!("Project {} not found", id)))
     }
 
@@ -48,9 +45,7 @@ impl Database {
         sqlx::query("DELETE FROM projects WHERE id = ?1")
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         Ok(())
     }
 }
-

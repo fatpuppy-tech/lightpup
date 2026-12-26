@@ -1,13 +1,12 @@
-use axum::Router;
-use axum::routing::get;
-use lightpup::{api, db, docker::DockerManager, proxy, tls::TlsManager, AppState};
-use std::{net::SocketAddr, sync::Arc};
-use tower_http::services::ServeDir;
+use lightpup::{backup, config::Config, cron, router, tls, AppState};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("LightPup {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with(tracing_subscriber::fmt::layer())
@@ -15,72 +14,47 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Starting LightPup v{}", env!("CARGO_PKG_VERSION"));
 
-    let data_dir = directories::ProjectDirs::from("com", "lightpup", "lightpup")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| std::env::current_dir().unwrap().join("data"));
+    let config = Config::from_env()?;
+    let listen = config.listen;
+    tracing::info!("Data directory: {}", config.data_dir.display());
 
-    std::fs::create_dir_all(&data_dir)?;
-    tracing::info!("Data directory: {:?}", data_dir);
+    let state = AppState::init(config).await?;
+    let interrupted = state.db.fail_interrupted_deployments().await?;
+    if interrupted > 0 {
+        tracing::warn!("Marked {interrupted} interrupted deployment(s) as failed");
+    }
+    state.db.fail_interrupted_previews().await?;
+    backup::recover(&state).await?;
+    tokio::spawn(cron::run(state.clone()));
+    tokio::spawn(backup::keep_own_database(state.clone()));
 
-    let db_path = data_dir.join("lightpup.db");
-    let pool = SqlitePool::connect_with(
-        SqliteConnectOptions::new()
-            .filename(&db_path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal),
-    )
-    .await?;
-    let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    let migrator = sqlx::migrate::Migrator::new(migrations_dir).await?;
-    migrator.run(&pool).await?;
-    let db = db::Database::new(pool);
+    let https = axum_server::Handle::new();
+    if let Some(address) = state.config.https_listen {
+        let listener = std::net::TcpListener::bind(address)
+            .map_err(|e| anyhow::anyhow!("Cannot listen on {address} for HTTPS: {e}"))?;
+        tracing::info!("HTTPS server listening on {address}");
+        let server = tls::serve(state.clone(), listener, https.clone());
+        tokio::spawn(async move {
+            if let Err(e) = server.await {
+                tracing::error!("HTTPS server stopped: {e}");
+            }
+        });
+        tokio::spawn(tls::keep_certificates(state.clone()));
+    }
 
-    let docker = match DockerManager::new().await {
-        Ok(d) => {
-            tracing::info!("Docker connected successfully");
-            Some(d)
-        }
-        Err(e) => {
-            tracing::warn!("Docker not available: {}", e);
-            None
-        }
-    };
-
-    let tls = Arc::new(TlsManager::new(data_dir.clone()));
-
-    let state = AppState {
-        db: Arc::new(db),
-        docker: Arc::new(docker),
-        tls: tls.clone(),
-    };
-
-    let app = Router::new()
-        .route("/health", get(health))
-        .merge(api::routes(state.clone()))
-        .nest_service(
-            "/ui",
-            ServeDir::new(std::env::current_dir()?.join("../frontend/dist")),
-        )
-        .fallback(proxy::proxy_request)
-        .with_state(state.clone());
-
-    tokio::spawn(api::deploy::run_cron_loop(state.clone()));
-    tracing::info!("Cron scheduler started");
-
-    let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
-    tracing::info!("HTTP server listening on {}", addr);
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| anyhow::anyhow!("Cannot listen on {listen}: {e}"))?;
+    tracing::info!("HTTP server listening on {}", listen);
+    let app = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            https.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+        })
         .await?;
 
     Ok(())
-}
-
-async fn health() -> &'static str {
-    "OK"
 }
 
 async fn shutdown_signal() {

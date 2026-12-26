@@ -1,15 +1,21 @@
-//! Projects and environments API. Permission: list/get filtered by project_members when set; mutations require member or project role.
+//! Projects: members and shared environment variables.
+
+use crate::api::applications::remove_all;
 use crate::api::auth::CurrentUser;
-use crate::api::error::{self, error_response, validate_name};
-use crate::api::permissions::{require_admin, require_can_mutate_project, require_can_view_project, require_member, visible_project_ids};
-use crate::api::types::{AddProjectMemberRequest, CreateEnvironmentRequest, CreateProjectRequest, EnvVarResponse, SetEnvVarRequest};
-use crate::AppState;
+use crate::api::permissions::{
+    require_create_projects, require_project_edit, require_project_members_edit,
+    require_project_view, roles, valid_role, visible_project_ids,
+};
+use crate::api::validate::{valid_env_key, valid_name, NAME_MAX_LEN};
+use crate::db::{EnvVar, Project, ProjectMember};
+use crate::{deploy, AppResult, AppState, Error};
 use axum::{
     extract::{Path, State},
-    response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    http::StatusCode,
+    routing::{delete, get},
     Json, Router,
 };
+use serde::Deserialize;
 use uuid::Uuid;
 
 pub fn routes() -> Router<AppState> {
@@ -17,283 +23,159 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/:id", get(get_project).delete(delete_project))
         .route(
-            "/api/projects/:id/environments",
-            get(list_environments).post(create_environment),
-        )
-        .route(
             "/api/projects/:id/members",
-            get(list_project_members).post(add_project_member),
+            get(list_members).post(add_member),
         )
-        .route("/api/projects/:id/members/:user_id", delete(remove_project_member))
-        .route("/api/projects/:id/env", get(list_project_env).post(set_project_env))
-        .route("/api/projects/:id/env/:key", delete(delete_project_env))
+        .route("/api/projects/:id/members/:user_id", delete(remove_member))
+        .route("/api/projects/:id/env", get(list_env).post(set_env))
+        .route("/api/projects/:id/env/:key", delete(delete_env))
+}
+
+#[derive(Deserialize)]
+struct CreateProject {
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AddMember {
+    user_id: String,
+    /// admin | member | viewer, within this project
+    role: Option<String>,
 }
 
 async fn list_projects(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-) -> Response {
-    let projects = match state.db.get_projects().await {
-        Ok(p) => p,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    let visible = match visible_project_ids(&state, &current_user.id, &current_user.role).await {
-        None => projects,
-        Some(ids) => projects.into_iter().filter(|p| ids.contains(&p.id)).collect(),
-    };
-    Json(visible).into_response()
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Project>>> {
+    let mut projects = state.db.get_projects().await?;
+    if let Some(visible) = visible_project_ids(&state, &user).await? {
+        projects.retain(|p| visible.contains(&p.id));
+    }
+    Ok(Json(projects))
 }
 
 async fn create_project(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Json(payload): Json<CreateProjectRequest>,
-) -> Response {
-    if let Err(resp) = require_member(&current_user) {
-        return resp;
-    }
-    if let Err(msg) = validate_name(&payload.name, error::NAME_MAX_LEN) {
-        return error::bad_request("Invalid project name", Some(msg)).into_response();
-    }
+    user: CurrentUser,
+    Json(payload): Json<CreateProject>,
+) -> AppResult<Json<Project>> {
+    require_create_projects(&state, &user).await?;
+    let name = valid_name(&payload.name, NAME_MAX_LEN)?;
     let id = Uuid::new_v4().to_string();
-    match state.db.create_project(&id, payload.name.trim(), payload.description.as_deref()).await {
-        Ok(_) => match state.db.get_project(&id).await {
-            Ok(project) => Json(project).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
-        Err(e) => error_response(&e).into_response(),
+    state
+        .db
+        .create_project(&id, name, payload.description.as_deref())
+        .await?;
+    // Non-admins only see projects they belong to, so the creator has to join.
+    if !user.is_admin() {
+        state
+            .db
+            .add_project_member(&user.id, &id, roles::ADMIN)
+            .await?;
     }
+    Ok(Json(state.db.get_project(&id).await?))
 }
 
 async fn get_project(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_view_project(&state, &current_user, &id).await {
-        return resp;
-    }
-    match state.db.get_project(&id).await {
-        Ok(project) => Json(project).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+) -> AppResult<Json<Project>> {
+    require_project_view(&state, &user, &id).await?;
+    Ok(Json(state.db.get_project(&id).await?))
 }
 
 async fn delete_project(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &id).await {
-        return resp;
+) -> AppResult<Json<serde_json::Value>> {
+    require_project_edit(&state, &user, &id).await?;
+    let mut removed = Vec::new();
+    for app in state.db.get_applications(&id).await? {
+        let previews = state.db.get_previews(&app.id).await?;
+        removed.push((app, previews));
     }
-    match state.db.delete_project(&id).await {
-        Ok(_) => Json(serde_json::json!({"deleted": true})).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    state.db.delete_project(&id).await?;
+    tokio::spawn(async move {
+        remove_all(&state, removed).await;
+        deploy::remove_network(&state, &id).await;
+    });
+    Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
-async fn list_environments(
+async fn list_members(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(project_id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    match state.db.get_environments(&project_id).await {
-        Ok(envs) => Json(envs).into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<ProjectMember>>> {
+    require_project_view(&state, &user, &id).await?;
+    Ok(Json(state.db.list_project_members(&id).await?))
 }
 
-async fn create_environment(
+async fn add_member(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path(project_id): Path<String>,
-    Json(payload): Json<CreateEnvironmentRequest>,
-) -> Response {
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    if let Err(msg) = validate_name(&payload.name, error::NAME_MAX_LEN) {
-        return error::bad_request("Invalid environment name", Some(msg)).into_response();
-    }
-    let id = Uuid::new_v4().to_string();
-    match state.db.create_environment(&id, &project_id, payload.name.trim(), payload.is_production).await {
-        Ok(_) => match state.db.get_environment(&id).await {
-            Ok(env) => Json(env).into_response(),
-            Err(e) => error_response(&e).into_response(),
-        },
-        Err(e) => error_response(&e).into_response(),
-    }
-}
-
-#[derive(serde::Serialize)]
-struct ProjectMemberInfo {
-    user_id: String,
-    username: String,
-    role: String,
-}
-
-async fn list_project_members(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(project_id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    let members = match state.db.list_project_members(&project_id).await {
-        Ok(m) => m,
-        Err(e) => return error_response(&e).into_response(),
-    };
-    let mut out = Vec::with_capacity(members.len());
-    for (user_id, role) in members {
-        let username = state
-            .db
-            .get_user_by_id(&user_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|u| u.username)
-            .unwrap_or_else(|| user_id.clone());
-        out.push(ProjectMemberInfo {
-            user_id,
-            username,
-            role,
-        });
-    }
-    Json(out).into_response()
-}
-
-async fn add_project_member(
-    State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(project_id): Path<String>,
-    Json(payload): Json<AddProjectMemberRequest>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    if state.db.get_project(&project_id).await.is_err() {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Project not found" })),
-        )
-            .into_response();
-    }
-    if state.db.get_user_by_id(&payload.user_id).await.ok().flatten().is_none() {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "User not found" })),
-        )
-            .into_response();
-    }
-    let role = payload
-        .role
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("member");
-    if !["member", "viewer", "admin"].contains(&role) {
-        return error::bad_request("Invalid role", Some("Role must be member, viewer, or admin"))
-            .into_response();
-    }
-    if let Err(e) = state.db.add_project_member(&payload.user_id, &project_id, role).await {
-        return error_response(&e).into_response();
-    }
-    let username = state
+    Json(payload): Json<AddMember>,
+) -> AppResult<(StatusCode, Json<ProjectMember>)> {
+    require_project_members_edit(&state, &user, &project_id).await?;
+    let role = valid_role(payload.role.as_deref())?;
+    let member = state.db.get_user_by_id(&payload.user_id).await?;
+    let member = member.ok_or_else(|| Error::NotFound("User not found".into()))?;
+    state
         .db
-        .get_user_by_id(&payload.user_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|u| u.username)
-        .unwrap_or_else(|| payload.user_id.clone());
-    (
-        axum::http::StatusCode::CREATED,
-        Json(ProjectMemberInfo {
-            user_id: payload.user_id.clone(),
-            username,
-            role: role.to_string(),
-        }),
-    )
-        .into_response()
+        .add_project_member(&member.id, &project_id, role)
+        .await?;
+    let member = ProjectMember {
+        user_id: member.id,
+        username: member.username,
+        role: role.to_string(),
+    };
+    Ok((StatusCode::CREATED, Json(member)))
 }
 
-async fn remove_project_member(
+async fn remove_member(
     State(state): State<AppState>,
-    current_user: CurrentUser,
+    user: CurrentUser,
     Path((project_id, user_id)): Path<(String, String)>,
-) -> Response {
-    if let Err(resp) = require_admin(&current_user) {
-        return resp;
-    }
-    if let Err(e) = state.db.remove_project_member(&user_id, &project_id).await {
-        return error_response(&e).into_response();
-    }
-    (axum::http::StatusCode::NO_CONTENT, ()).into_response()
+) -> AppResult<StatusCode> {
+    require_project_members_edit(&state, &user, &project_id).await?;
+    state
+        .db
+        .remove_project_member(&user_id, &project_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_project_env(
+async fn list_env(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(project_id): Path<String>,
-) -> Response {
-    if let Err(resp) = require_can_view_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    match state.db.list_project_env(&project_id).await {
-        Ok(vars) => Json(
-            vars.into_iter()
-                .map(|e| EnvVarResponse {
-                    key: e.key,
-                    value: e.value,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<EnvVar>>> {
+    require_project_view(&state, &user, &id).await?;
+    Ok(Json(state.db.list_project_env(&id).await?))
 }
 
-async fn set_project_env(
+async fn set_env(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path(project_id): Path<String>,
-    Json(payload): Json<SetEnvVarRequest>,
-) -> Response {
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    let key = payload.key.trim();
-    if key.is_empty() {
-        return error::bad_request("Invalid key", Some("Key cannot be empty")).into_response();
-    }
-    match state.db.set_project_env(&project_id, key, payload.value.as_str()).await {
-        Ok(_) => (
-            axum::http::StatusCode::CREATED,
-            Json(EnvVarResponse {
-                key: key.to_string(),
-                value: payload.value,
-            }),
-        )
-            .into_response(),
-        Err(e) => error_response(&e).into_response(),
-    }
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(mut var): Json<EnvVar>,
+) -> AppResult<(StatusCode, Json<EnvVar>)> {
+    require_project_edit(&state, &user, &id).await?;
+    var.key = valid_env_key(&var.key)?.to_string();
+    state.db.set_project_env(&id, &var.key, &var.value).await?;
+    Ok((StatusCode::CREATED, Json(var)))
 }
 
-async fn delete_project_env(
+async fn delete_env(
     State(state): State<AppState>,
-    current_user: CurrentUser,
-    Path((project_id, key)): Path<(String, String)>,
-) -> Response {
-    if let Err(resp) = require_can_mutate_project(&state, &current_user, &project_id).await {
-        return resp;
-    }
-    if let Err(e) = state.db.delete_project_env(&project_id, &key).await {
-        return error_response(&e).into_response();
-    }
-    (axum::http::StatusCode::NO_CONTENT, ()).into_response()
+    user: CurrentUser,
+    Path((id, key)): Path<(String, String)>,
+) -> AppResult<StatusCode> {
+    require_project_edit(&state, &user, &id).await?;
+    state.db.delete_project_env(&id, &key).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

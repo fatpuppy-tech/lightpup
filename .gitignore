@@ -11,3 +11,6 @@
 
 # OS junk
 .DS_Store
+
+# Packaged releases (scripts/package.sh)
+/dist/

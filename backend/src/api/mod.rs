@@ -1,24 +1,23 @@
 //! API routes: each domain in its own module for readability and maintainability.
 
-mod auth;
 mod applications;
+pub mod attempts;
+mod auth;
+mod backups;
 mod cron_jobs;
-mod permissions;
 mod dashboard;
-pub mod deploy;
 mod deployments;
-mod error;
-mod github;
-mod instance;
+pub(crate) mod github;
 mod invites;
+mod permissions;
 mod previews;
 mod projects;
-mod proxy;
 mod servers;
+mod ssl;
 mod types;
 mod users;
+pub(crate) mod validate;
 mod webhooks;
-mod ssl;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -26,26 +25,24 @@ use axum::{middleware, Router};
 pub fn routes(state: AppState) -> Router<AppState> {
     let public = auth::public_routes()
         .merge(invites::public_routes())
-        .merge(ssl::routes())
-        .merge(github::routes());
+        .merge(webhooks::routes());
     let protected = Router::new()
         .merge(projects::routes())
         .merge(applications::routes())
         .merge(cron_jobs::routes())
-        .merge(deploy::routes())
+        .merge(backups::routes())
         .merge(deployments::routes())
         .merge(previews::routes())
         .merge(dashboard::routes())
-        .merge(proxy::routes())
-        .merge(instance::routes())
         .merge(auth::protected_routes())
-        .merge(webhooks::routes())
+        .merge(ssl::routes())
+        .merge(github::routes())
         .merge(servers::routes())
         .merge(users::routes())
         .merge(invites::protected_routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
-            auth::require_auth_middleware,
+            auth::require_auth,
         ));
     public.merge(protected)
 }
